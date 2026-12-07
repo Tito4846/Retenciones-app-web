@@ -1,0 +1,42 @@
+# Blueprint de Render: en el panel, New → Blueprint y elegir este repositorio.
+# Un solo servicio Docker sirve la API y el front en el mismo dominio.
+services:
+  - type: web
+    name: retenciones
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    # El disco persistente necesita un plan pago (no existe en el plan free).
+    # Standard (2 GB): con Chrome de los robots, Starter se queda sin memoria (pasó con Planes de pago).
+    plan: standard
+    region: oregon
+    healthCheckPath: /api/salud
+    autoDeploy: true
+    disk:
+      name: datos
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      # Render lo genera al crear el servicio: copiar ese MISMO valor en el
+      # servicio de ContadorWeb (contadorweb-api) con el mismo nombre.
+      - key: RETENCIONES_MODULO_SECRETO
+        generateValue: true
+      # Servidor público: sin el secreto no entra nadie (nunca modo local).
+      - key: EXIGIR_SECRETO
+        value: "true"
+      # Lo aprobado es el respaldo de la DDJJ: no se borra.
+      - key: PERMITIR_ELIMINAR_CERRADOS
+        value: "false"
+      - key: EMPRESA
+        value: PICCININI Y ASOCIADOS S.A.
+      # ARCA con la cuenta del estudio, la misma que Planes de pago: la clave
+      # fiscal se escribe a mano en el panel de Render (no queda en git).
+      - key: EMPLEADO_CUIT
+        value: "20235102162"
+      - key: EMPLEADO_CLAVE
+        sync: false
+      # Opcionales, se completan a mano en el panel de Render (no quedan en git).
+      - key: XUBIO_USUARIO
+        sync: false
+      - key: XUBIO_CLAVE
+        sync: false

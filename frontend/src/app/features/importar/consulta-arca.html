@@ -1,0 +1,315 @@
+<section class="overflow-hidden rounded-2xl border border-line bg-white shadow-sm">
+  <div class="flex flex-wrap items-start justify-between gap-4 bg-gradient-to-br from-brand-700 to-brand-800 px-6 py-5 text-white">
+    <div class="flex items-start gap-4">
+      <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/15">
+        <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 8V4H8" /><rect x="4" y="8" width="16" height="12" rx="2" /><path d="M2 14h2M20 14h2M15 13v2M9 13v2" />
+        </svg>
+      </div>
+      <h2 class="self-center text-lg font-semibold">Consulta automática</h2>
+    </div>
+    <div class="flex flex-wrap gap-2 text-xs font-semibold">
+      <span class="flex items-center gap-1.5 rounded-full px-3 py-1" [class]="arcaConectado() ? 'bg-emerald-400/20 text-emerald-50' : 'bg-white/10 text-white/70'">
+        <span class="h-1.5 w-1.5 rounded-full" [class]="arcaConectado() ? 'bg-emerald-300' : 'bg-white/50'"></span>
+        ARCA{{ arcaConectado() ? ' · ' + (conexiones.arca()?.cuit | cuit) : '' }}
+      </span>
+      <span class="flex items-center gap-1.5 rounded-full px-3 py-1" [class]="xubioConectado() ? 'bg-emerald-400/20 text-emerald-50' : 'bg-white/10 text-white/70'">
+        <span class="h-1.5 w-1.5 rounded-full" [class]="xubioConectado() ? 'bg-emerald-300' : 'bg-white/50'"></span>
+        Xubio
+      </span>
+    </div>
+  </div>
+
+  @if (!arcaConectado() || !formulario()) {
+    <!-- Sin bots: qué falta para arrancar -->
+    <div class="px-6 py-6">
+      <div class="flex flex-wrap items-center gap-4">
+        @if (arcaConectado()) {
+          <button type="button" (click)="conexiones.mostrar('arca')" class="rounded-lg bg-brand-700 px-5 py-2.5 font-semibold text-white transition-colors hover:bg-brand-800">
+            Mostrar la ventana de ARCA
+          </button>
+        } @else if (puedeConectarSolo()) {
+          <button type="button" (click)="conexiones.conectarEstudio()" [disabled]="conexiones.enviando() || conexiones.arca()?.estado === 'conectando'"
+            class="rounded-lg bg-brand-700 px-5 py-2.5 font-semibold text-white transition-colors hover:bg-brand-800 disabled:opacity-60">
+            Conectar con las cuentas del estudio
+          </button>
+        } @else {
+          <a routerLink="/conexiones" class="rounded-lg bg-brand-700 px-5 py-2.5 font-semibold text-white transition-colors hover:bg-brand-800">
+            Conectar los bots
+          </a>
+        }
+        <p class="text-sm text-muted">
+          @switch (conexiones.arca()?.estado) {
+            @case ('conectando') { El bot de ARCA está entrando: {{ conexiones.arca()?.mensaje }} }
+            @case ('conectado') {
+              En la ventana de ARCA tocá «click aquí» para pasar a la versión anterior de Mis Retenciones.
+            }
+            @default {
+              @if (puedeConectarSolo()) {
+                Se conecta solo con la cuenta de ARCA del estudio y la sesión de Xubio de ContadorWeb (las de Planes de pago).
+              } @else {
+                Conectá ARCA (y Xubio para traer el mayor) en Conexiones.
+              }
+            }
+          }
+        </p>
+      </div>
+    </div>
+  } @else if (formulario(); as f) {
+    <div class="divide-y divide-line">
+      <div class="grid gap-4 px-6 py-5 lg:grid-cols-[8rem_1fr]">
+        <p class="pt-2 font-semibold">Contribuyente</p>
+        <div class="flex min-w-0 flex-wrap items-center gap-3">
+          @if (cuitFijo()) {
+            <p class="text-base font-semibold text-brand-800">
+              {{ empresaFija() || 'Cliente elegido en ContadorWeb' }} · {{ cuitFijo() | cuit }}
+            </p>
+            @if (fijoNoOfrecido()) {
+              <p class="w-full text-sm text-red-700">
+                La cuenta de ARCA conectada no representa a esta CUIT. Conectá ARCA con una clave fiscal que la tenga
+                delegada (Mis Retenciones) o cambiá el cliente en el selector «Cliente» de ContadorWeb.
+              </p>
+            } @else {
+              <p class="w-full text-xs text-muted">Para otra empresa, elegila en el selector «Cliente» de ContadorWeb.</p>
+            }
+          } @else {
+          <select
+            aria-label="Contribuyente"
+            [value]="cuitRetenido()"
+            (change)="cuitRetenido.set($any($event.target).value)"
+            class="max-w-full rounded-lg border-2 border-brand-300 bg-white px-3 py-2 text-base font-semibold text-brand-800 focus:border-brand-500 focus:outline-none"
+          >
+            @for (c of contribuyentes(); track c.cuit) {
+              <option [value]="c.cuit" [selected]="c.cuit === cuitRetenido()">{{ c.nombre ? c.nombre + ' · ' : '' }}{{ c.cuit | cuit }}</option>
+            }
+          </select>
+          }
+          <!-- El Libro Mayor sale de la empresa con la que se entró a Xubio en Conexiones -->
+          @if (xubioConectado()) {
+            <p class="text-sm">
+              <span class="text-muted">Xubio:</span>&ngsp;<span class="font-semibold">{{ empresaXubio() ?? 'empresa de Conexiones' }}</span>
+            </p>
+            @if (otraEmpresaXubio()) {
+              <p role="alert" class="w-full rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-800">
+                Xubio está en otra empresa: el Libro Mayor no sería de este contribuyente. Cambiá de empresa en la
+                ventana de Xubio antes de conciliar.
+              </p>
+            }
+          }
+        </div>
+      </div>
+
+      <!-- Período: las mismas fechas en ARCA y en Xubio -->
+      <div class="grid gap-4 px-6 py-5 lg:grid-cols-[8rem_1fr]">
+        <p class="pt-2 font-semibold">Período</p>
+        <div>
+          <div class="flex flex-wrap gap-2">
+            @for (p of presets; track p.id) {
+              <button
+                type="button"
+                (click)="elegirPreset(p.id)"
+                class="rounded-full border px-4 py-1.5 text-sm font-semibold transition-colors"
+                [class]="preset() === p.id ? 'border-brand-700 bg-brand-700 text-white' : 'border-line bg-white hover:border-brand-300 hover:bg-brand-50'"
+              >
+                {{ p.etiqueta }}
+              </button>
+            }
+          </div>
+          <div class="mt-3 flex flex-wrap items-center gap-3">
+            <input
+              type="date"
+              aria-label="Desde"
+              [value]="desde()"
+              (change)="cambiarFecha('desde', $any($event.target).value)"
+              class="rounded-lg border border-line bg-white px-3 py-2 text-sm focus:border-brand-400 focus:outline-none"
+            />
+            <span class="text-muted">→</span>
+            <input
+              type="date"
+              aria-label="Hasta"
+              [value]="hasta()"
+              (change)="cambiarFecha('hasta', $any($event.target).value)"
+              class="rounded-lg border border-line bg-white px-3 py-2 text-sm focus:border-brand-400 focus:outline-none"
+            />
+            <span class="text-sm text-muted">{{ resumenPeriodo() }}</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid gap-4 px-6 py-5 lg:grid-cols-[8rem_1fr]">
+        <p class="pt-2 font-semibold">Impuesto</p>
+        <div>
+          <div>
+              <app-selector-impuestos [impuestos]="f.impuestos" [(seleccion)]="impuestos" />
+            </div>
+
+            <!-- Tipo: retención, percepción o las dos, como el filtro de ARCA -->
+            @if (consultado(); as c) {
+              <div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
+                <span class="min-w-0">
+                  <span class="font-mono text-xs font-semibold text-brand-700">{{ c.codigo }}</span>
+                  <span class="font-medium"> {{ c.nombre }}</span>
+                </span>
+                <app-control-segmentado [opciones]="c.tipos" [(valor)]="tipo" [appAyuda]="ayudaTipo()" aria-label="Qué traer" />
+              </div>
+              <p class="mt-1.5 text-xs text-muted" [appAyuda]="'Libro Mayor de Xubio con las mismas fechas y, en «Cuenta», la que tenga el plan de cuentas'">
+                En Xubio: cuenta de <span class="font-semibold text-ink">{{ cuentaABuscar() }}</span>
+              </p>
+            }
+        </div>
+      </div>
+
+      <div class="px-6 py-4">
+        <button type="button" (click)="avanzadas.update((v) => !v)" class="flex items-center gap-2 text-sm font-semibold text-brand-700">
+          <svg class="h-4 w-4 transition-transform" [class.rotate-90]="avanzadas()" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6" /></svg>
+          Más opciones
+          <span class="font-normal text-muted">· {{ cuitAgente() ? 'agente ' + (cuitAgente() | cuit) : 'filtrar por agente' }}</span>
+        </button>
+        @if (avanzadas()) {
+          <div class="mt-4 grid gap-4 md:grid-cols-2">
+            <label class="block">
+              <span class="mb-1 block text-sm font-medium">CUIT del agente <span class="font-normal text-muted">(opcional)</span></span>
+              <input
+                type="text"
+                inputmode="numeric"
+                maxlength="13"
+                placeholder="Todos los agentes"
+                [value]="cuitAgente()"
+                (input)="cuitAgente.set($any($event.target).value); falta.set(null)"
+                class="w-full rounded-lg border border-line bg-white px-3 py-2 font-mono text-sm"
+              />
+            </label>
+          </div>
+        }
+      </div>
+
+      <div class="bg-canvas/60 px-6 py-5">
+        @if (falta(); as mensaje) {
+          <p class="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{{ mensaje }}</p>
+        }
+        <div class="flex flex-wrap items-center justify-end gap-3">
+          @if (!xubioConectado()) {
+            <span class="mr-auto text-sm text-muted">
+              @if (conexiones.xubio()?.sesion_contadorweb) {
+                Xubio se conecta solo con la sesión de ContadorWeb al traer y conciliar.
+              } @else {
+                Para traer el Libro Mayor, <a routerLink="/conexiones" class="font-semibold text-brand-700 hover:underline">conectá Xubio</a>.
+              }
+            </span>
+          }
+          <!-- La ayuda va en el envoltorio: un botón deshabilitado no muestra su tooltip -->
+          @if (!arcaDesdePc()) {
+          <span class="inline-flex" [appAyuda]="ayuda.soloArca">
+            <button
+              type="button"
+              (click)="soloArca()"
+              [disabled]="ocupado()"
+              class="rounded-lg border border-line bg-white px-5 py-2.5 font-semibold transition-colors hover:bg-canvas disabled:pointer-events-none disabled:opacity-50"
+            >
+              Solo consultar ARCA
+            </button>
+          </span>
+          }
+          <span class="inline-flex" [appAyuda]="xubioConectado() ? ayuda.traer : ayuda.traer + ' ' + ayuda.sinXubio">
+            <button
+              type="button"
+              (click)="traerYConciliar()"
+              [disabled]="!puedeTraerTodo()"
+              class="flex items-center gap-2 rounded-lg bg-brand-700 px-5 py-2.5 font-semibold text-white shadow-sm transition-colors hover:bg-brand-800 disabled:pointer-events-none disabled:bg-brand-400"
+            >
+              Traer y conciliar
+              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14" /><path d="m12 5 7 7-7 7" /></svg>
+            </button>
+          </span>
+        </div>
+
+        @if (consultandoArca() && !enCurso()) {
+          <div class="mt-3 flex flex-wrap items-center gap-3 text-sm text-muted">
+            <span class="h-4 w-4 animate-spin rounded-full border-2 border-brand-100 border-t-brand-600"></span>
+            <span class="min-w-0 flex-1">{{ conexiones.arca()?.mensaje }}</span>
+            <button
+              type="button"
+              (click)="conexiones.cancelarConsultaArca()"
+              [disabled]="conexiones.enviando()"
+              class="rounded-lg border border-red-200 bg-white px-4 py-1.5 font-semibold text-red-700 transition-colors hover:bg-red-50 disabled:opacity-50"
+            >
+              Cancelar consulta
+            </button>
+          </div>
+        } @else if (cancelado()) {
+          <p class="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+            Consulta cancelada.
+          </p>
+        } @else if (!enCurso() && conexiones.arca()?.mensaje; as mensaje) {
+          <p class="mt-3 text-sm text-muted">{{ mensaje }}</p>
+        }
+      </div>
+    </div>
+  }
+
+  <!-- Avance del flujo automático -->
+  @if (enCurso()) {
+    <div class="border-t border-line px-6 py-5">
+      @if (renovandoArca()) {
+        <p class="mb-3 flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          <span class="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-amber-200 border-t-amber-600"></span>
+          {{ conexiones.arca()?.mensaje }} La consulta sigue cuando termine.
+        </p>
+      }
+      <ol class="grid gap-3 md:grid-cols-3">
+        @for (paso of pasos; track paso.id) {
+          @let estado = estadoPaso(paso.id);
+          <li
+            class="flex items-start gap-3 rounded-xl border p-4 transition-colors"
+            [class]="estado === 'actual' ? 'border-brand-300 bg-brand-50' : estado === 'error' ? 'border-red-200 bg-red-50' : 'border-line'"
+          >
+            <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full">
+              @switch (estado) {
+                @case ('hecho') {
+                  <span class="flex h-6 w-6 items-center justify-center rounded-full bg-emerald-500 text-white">
+                    <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></svg>
+                  </span>
+                }
+                @case ('actual') {
+                  <span class="h-5 w-5 animate-spin rounded-full border-[3px] border-brand-100 border-t-brand-600"></span>
+                }
+                @case ('error') {
+                  <span class="flex h-6 w-6 items-center justify-center rounded-full bg-red-500 text-xs font-bold text-white">!</span>
+                }
+                @default {
+                  <span class="h-3 w-3 rounded-full border-2 border-line"></span>
+                }
+              }
+            </span>
+            <div class="min-w-0">
+              <p class="font-semibold" [class.text-muted]="estado === 'pendiente'">{{ paso.titulo }}</p>
+              <p class="mt-0.5 text-sm" [class]="estado === 'error' ? 'text-red-700' : 'text-muted'">
+                @if (estado === 'actual' && store.detallePaso()) {
+                  {{ store.detallePaso() }}
+                } @else if (estado === 'error') {
+                  {{ store.error() }}
+                } @else {
+                  {{ paso.ayuda }}
+                }
+              </p>
+            </div>
+          </li>
+        }
+      </ol>
+      @if (store.fase() === 'completado') {
+        <p class="mt-3 text-sm text-emerald-700">Listo: abriendo los resultados…</p>
+      } @else if (store.ocupado()) {
+        <div class="mt-4 flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            (click)="store.cancelar()"
+            class="flex items-center gap-2 rounded-lg border border-red-200 bg-white px-4 py-2 text-sm font-semibold text-red-700 transition-colors hover:bg-red-50"
+          >
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></svg>
+            Cancelar
+          </button>
+        </div>
+      }
+    </div>
+  }
+</section>
