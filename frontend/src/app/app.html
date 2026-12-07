@@ -67,14 +67,14 @@
           <a
             routerLink="/revision"
             routerLinkActive="bg-brand-50 text-brand-700"
-            [title]="plegada() ? 'Lotes' : ''"
+            [title]="plegada() ? 'Subir a verificación' : ''"
             class="relative flex items-center gap-3 rounded-lg px-3 py-3 text-ink/90 transition-colors hover:bg-brand-50"
             [class.justify-center]="plegada()"
           >
             <svg class="h-5 w-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
               <path d="M9 11l3 3L22 4" /><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
             </svg>
-            <span [class.sr-only]="plegada()">Lotes</span>
+            <span [class.sr-only]="plegada()">Subir a verificación</span>
             @if (lotes.paraMi()) {
               @if (plegada()) {
                 <span class="absolute top-2 right-2 h-2.5 w-2.5 rounded-full bg-amber-500" title="Por confirmar"></span>
@@ -115,7 +115,7 @@
     </div>
   </aside>
 
-  <main class="min-w-0 flex-1 px-10 py-10">
+  <main class="min-w-0 flex-1 px-8 py-5">
     @if (sesion.sinSesion(); as motivo) {
       <div class="mx-auto mt-16 max-w-lg rounded-xl border border-amber-200 bg-amber-50 p-6 text-amber-900" role="alert">
         <p class="font-semibold">No hay una sesión de ContadorWeb</p>

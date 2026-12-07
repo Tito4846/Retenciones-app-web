@@ -8,21 +8,19 @@ import { AccionesLote } from './acciones-lote';
 import { BandejaLotes } from './bandeja-lotes';
 import { ExcelLote } from './excel-lote';
 import { GestorLote } from './gestor-lote';
-import { HistorialLote } from './historial-lote';
-import { MarcadorCruce } from './marcador-cruce';
 import { SeguimientoLote } from './seguimiento-lote';
 import { contarSinCompletar } from './revision.reglas';
-import { abierto, centavos, ESTADOS, nombreEmpresa, periodo, Permisos, pesos, tieneNombre } from './revision.util';
-import { VersionesLote } from './versiones-lote';
+import { abierto, centavos, CONCILIADO, ESTADOS, nombreEmpresa, periodo, Permisos, pesos, tieneNombre } from './revision.util';
 
 /**
- * Lotes: bandeja a la izquierda, lote a la derecha. Cada excepción se ajusta,
+ * Lotes, con la estructura de «Controles» de control-fct: el lote a la izquierda
+ * (encabezado con totales y pestañas), con la lista de lotes arriba, plegable. Cada excepción se ajusta,
  * descarta o respalda en su fila (o la app resuelve sola las seguras) y el lote
  * se cierra con «Confirmar». Las reglas (colores, avance) están en revision.reglas.
  */
 @Component({
   selector: 'app-revision',
-  imports: [AccionesLote, BandejaLotes, DatePipe, ExcelLote, GestorLote, HistorialLote, MarcadorCruce, RouterLink, SeguimientoLote, VersionesLote],
+  imports: [AccionesLote, BandejaLotes, DatePipe, ExcelLote, GestorLote, RouterLink, SeguimientoLote],
   templateUrl: './revision.html',
 })
 export class RevisionPantalla {
@@ -31,6 +29,7 @@ export class RevisionPantalla {
   private readonly router = inject(Router);
   protected readonly estados = ESTADOS;
   protected readonly periodo = periodo;
+  protected readonly pesos = pesos;
 
   protected readonly d = this.store.detalle;
   /** El título: la razón social, o la CUIT si no hay. */
@@ -54,8 +53,7 @@ export class RevisionPantalla {
     return {
       editar: trabaja,
       confirmar: trabaja,
-      anular: trabaja,
-      eliminar: !!lote && !abierto(lote.estado) && this.sesion.esSupervisor() && !!this.store.catalogo()?.eliminar_cerrados,
+      eliminar: trabaja || (!!lote && !abierto(lote.estado) && this.sesion.esSupervisor() && !!this.store.catalogo()?.eliminar_cerrados),
     };
   });
 
@@ -65,10 +63,13 @@ export class RevisionPantalla {
   });
 
   /** Las excepciones en rojo o amarillo: la misma cuenta que pinta la tabla. */
-  private readonly pendientes = computed(() => {
+  protected readonly pendientes = computed(() => {
     const d = this.d();
     return d ? contarSinCompletar(d.partidas, d.adjuntos, this.store.catalogo()) : 0;
   });
+
+  /** Todo lo que no concilió solo. */
+  protected readonly excepciones = computed(() => (this.d()?.partidas ?? []).filter((x) => x.estado !== CONCILIADO).length);
 
   protected readonly ultimoRechazo = computed(() => [...(this.d()?.decisiones ?? [])].reverse().find((x) => x.tipo === 'rechazo') ?? null);
 

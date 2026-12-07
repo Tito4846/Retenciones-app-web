@@ -3,7 +3,7 @@ import { Component, ElementRef, computed, inject, input, linkedSignal, signal, v
 import { CuitPipe, formatearCuit } from '../../core/cuit.pipe';
 import { Adjunto, CambioPartida, Partida } from '../../core/models/lote.models';
 import { LotesStore } from '../../core/services/lotes.store';
-import { ACCION_SUGERIDA, CONFIANZA, diferenciaFila, ESTADO_FILA, EstadoFila, leerImporte, sugerenciaAplicable } from './revision.reglas';
+import { ACCION_SUGERIDA, CONFIANZA, diferenciaFila, ESTADO_FILA, EstadoFila, leerImporte, resueltaPorLaApp, sugerenciaAplicable } from './revision.reglas';
 import { peso, pesos } from './revision.util';
 
 const FALTANTE = 'bg-red-50 text-red-700 ring-red-200';
@@ -30,7 +30,7 @@ type Panel = 'ajustar' | 'descartar' | 'detalle' | null;
   selector: 'tbody[appFilaPartida]',
   imports: [CuitPipe, DatePipe],
   host: {
-    class: 'transition-colors [&_tr:first-child_td]:border-t [&_td]:border-line',
+    class: 'transition-colors hover:bg-slate-50/70 [&_tr:first-child_td]:border-t [&_td]:border-line',
     '[class.bg-brand-50]': 'encima()',
     '[class.outline-2]': 'encima()',
     '[class.outline-dashed]': 'encima()',
@@ -47,67 +47,75 @@ type Panel = 'ajustar' | 'descartar' | 'detalle' | null;
   template: `
     @let p = partida();
     @let e = estados[estado()];
-    <tr class="align-middle [&>td]:px-3.5 [&>td]:py-3" [class.opacity-60]="estado() === 'descartada'">
+    <tr class="align-middle [&>td]:px-3 [&>td]:py-3" [class.opacity-60]="estado() === 'descartada'">
       <td>
         <div class="flex min-w-0 items-start gap-2">
           <span class="mt-1.5 h-2 w-2 shrink-0 rounded-full" [class]="e.punto" [title]="e.texto" aria-hidden="true"></span>
-          <span class="sr-only">{{ e.texto }}:</span>
-          <div class="min-w-0">
-            <p class="font-semibold break-words">{{ nombre() }}</p>
-            @if (p.razon_social && p.cuit) { <p class="text-xs text-slate-600 tabular-nums">CUIT {{ p.cuit | cuit }}</p> }
+                    <div class="min-w-0">
+            <p class="font-semibold break-words text-ink">{{ nombre() }}</p>
+            <p class="mt-0.5 text-xs tabular-nums">
+              <span class="font-medium" [class]="e.texto_clase">{{ e.texto }}</span>
+              @if (p.razon_social && p.cuit) { <span class="text-slate-500"> · CUIT {{ p.cuit | cuit }}</span> }
+            </p>
           </div>
         </div>
       </td>
       <!-- Corta entre palabras («Cobranza N°» / número), nunca dentro del número -->
-      <td class="tabular-nums">@for (w of comprobante(); track $index) {<span class="whitespace-nowrap">{{ w }}</span>{{ $last ? '' : ' ' }}}</td>
+      <td class="tabular-nums">
+        @if (comprobante().tipo) { <p class="text-xs text-slate-500">{{ comprobante().tipo }}</p> }
+        <p class="font-medium whitespace-nowrap">{{ comprobante().numero }}</p>
+      </td>
       <td class="text-right whitespace-nowrap tabular-nums">
         @if (p.importe_ajustado !== null) {
           <span class="underline decoration-muted decoration-dotted underline-offset-2"
             [title]="p.importe_erp === null ? 'Ajustado (no estaba en el Mayor)' : 'Ajustado · antes ' + pesos(p.importe_erp)">{{ pesos(p.importe_ajustado) }}</span>
         } @else if (p.importe_erp === null) {
-          <span class="text-slate-400" title="No está en el Libro Mayor">{{ pesos(0) }}</span>
+          <span class="text-xs text-slate-400 italic" title="No está en el Libro Mayor">No está</span>
         } @else {
           {{ pesos(p.importe_erp) }}
         }
       </td>
       <td class="text-right whitespace-nowrap tabular-nums">
         @if (p.importe_fisco === null) {
-          <span class="text-slate-400" title="No está en ARCA">{{ pesos(0) }}</span>
+          <span class="text-xs text-slate-400 italic" title="No está en ARCA">No está</span>
         } @else {
           {{ pesos(p.importe_fisco) }}
         }
       </td>
-      <td class="text-right font-semibold whitespace-nowrap tabular-nums"
-        [class.text-red-700]="diferencia() !== 0" [class.text-emerald-700]="diferencia() === 0">{{ pesos(diferencia() / 100) }}</td>
+      <td class="text-right whitespace-nowrap tabular-nums">
+        <span class="inline-block rounded-md px-2 py-0.5 font-semibold"
+          [class]="diferencia() !== 0 ? 'bg-red-50 text-red-700' : 'bg-emerald-50 text-emerald-700'">{{ pesos(diferencia() / 100) }}</span>
+      </td>
       <td>
         <div class="flex flex-wrap gap-1">
           @for (m of motivos(); track m.texto) {
-            <span class="inline-block rounded px-1.5 py-0.5 text-[11px] leading-tight font-medium ring-1 ring-inset" [class]="m.clase" [title]="m.ayuda || m.texto">{{ m.texto }}</span>
+            <span class="inline-block rounded-md px-2 py-0.5 text-xs leading-tight font-medium ring-1 ring-inset" [class]="m.clase" [title]="m.ayuda || m.texto">{{ m.texto }}</span>
           }
         </div>
         @if (p.confianza) {
-          <p class="mt-1 text-[11px] text-slate-500" [title]="p.detalle_diagnostico ?? ''">{{ confianza[p.confianza].texto }}</p>
+          <p class="mt-1 flex items-center gap-1.5 text-xs text-slate-500" [title]="p.detalle_diagnostico ?? ''">
+            <span class="h-1.5 w-1.5 rounded-full" [class]="confianza[p.confianza].punto" aria-hidden="true"></span>{{ confianza[p.confianza].texto }}
+          </p>
           <span class="sr-only">{{ p.detalle_diagnostico }}</span>
         }
       </td>
-      <td class="sticky right-0 bg-white text-right whitespace-nowrap shadow-[-10px_0_10px_-10px_rgba(15,23,42,0.18)]" [class.z-20]="menu()">
+      <td class="text-right whitespace-nowrap" [class.z-20]="menu()">
         <!-- Una acción principal a la vista; descartar / volver a incluir y el detalle, en el menú ⋮ -->
         <div #zonaMenu class="relative inline-flex items-center justify-end gap-1.5">
           @if (editar() && sugerida(); as s) {
             <!-- La acción que sugiere el clasificador, en un clic (justificar a mano queda en el menú ⋮) -->
             <button type="button" (click)="aplicarSugerencia()" [disabled]="store.ocupado()" [title]="s.ayuda"
-              class="rounded-md border px-2.5 py-1 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40"
-              [class]="p.confianza === 'ALTA' ? 'border-brand-700 bg-brand-700 text-white hover:bg-brand-800' : 'border-brand-700 bg-white text-brand-700 hover:bg-brand-50'">{{ s.boton }}</button>
+              class="rounded-lg border border-brand-700 bg-brand-700 px-4 py-1.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand-800 disabled:cursor-not-allowed disabled:opacity-40">{{ s.boton }}</button>
           }
           @if (editar()) {
             @if (!sugerida()) {
             <button type="button" (click)="abrir('ajustar')" [disabled]="store.ocupado() || estado() === 'descartada'"
               title="Justificar o ajustar el importe de esta excepción" [attr.aria-expanded]="panel() === 'ajustar'"
-              class="rounded-md border px-2.5 py-1 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40"
-              [class]="panel() === 'ajustar' ? 'border-brand-700 bg-brand-700 text-white' : 'border-brand-700 bg-white text-brand-700 hover:bg-brand-50'">{{ p.accion_sugerida === 'REVISAR_MANUAL' ? 'Revisar' : 'Conciliar' }}</button>
+              class="rounded-lg border px-4 py-1.5 text-sm font-semibold shadow-sm transition-colors disabled:cursor-not-allowed disabled:opacity-40"
+              [class]="panel() === 'ajustar' ? 'border-brand-800 bg-brand-800 text-white ring-2 ring-brand-300' : 'border-brand-700 bg-brand-700 text-white hover:bg-brand-800'">{{ p.accion_sugerida === 'REVISAR_MANUAL' ? 'Revisar' : 'Conciliar' }}</button>
             }
             <button type="button" (click)="menu.set(!menu())" aria-haspopup="menu" [attr.aria-expanded]="menu()" aria-label="Más acciones" title="Más acciones"
-              class="relative flex h-7 w-7 items-center justify-center rounded-md border transition-colors"
+              class="relative flex h-8 w-8 items-center justify-center rounded-lg border transition-colors"
               [class]="menu() || panel() === 'descartar' || panel() === 'detalle' ? 'border-slate-400 bg-slate-100 text-ink' : 'border-[#cbd5e1] bg-white text-slate-600 hover:bg-slate-50 hover:text-ink'">
               <svg viewBox="0 0 24 24" fill="currentColor" class="h-4 w-4" aria-hidden="true"><circle cx="12" cy="5" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="12" cy="19" r="1.8" /></svg>
               @if (adjuntos().length) {
@@ -144,16 +152,26 @@ type Panel = 'ajustar' | 'descartar' | 'detalle' | null;
 
     @if (encima() || subiendo() || rechazo() || panel() || nota()) {
     <tr>
-      <td colspan="7" class="px-3.5 pb-3 text-xs">
+      <td colspan="7" class="px-3 pb-3 text-xs">
+        <!-- w-0 min-w-full: el texto de la nota no ensancha la tabla (se corta con …) -->
+        <div class="w-0 min-w-full">
         @if (encima()) {
           <p class="rounded-md bg-white/70 py-1 text-center font-semibold text-brand-700">Soltá para adjuntarlo a {{ nombre() }}</p>
         } @else if (subiendo()) {
           <p class="text-brand-700">Adjuntando…</p>
         } @else if (nota()) {
-          <p class="truncate pl-3.5" [title]="(justificacion() ? justificacion() + ' · ' : '') + p.comentario">
+          <p class="ml-4 truncate rounded-lg px-3 py-1.5 ring-1 ring-inset"
+            [class]="porLaApp() ? 'bg-emerald-50/60 text-slate-700 ring-emerald-100' : p.editado_por ? 'bg-amber-50/60 text-slate-700 ring-amber-100' : 'bg-slate-50 text-slate-700 ring-slate-200'"
+            [title]="(justificacion() ? justificacion() + ' · ' : '') + p.comentario">
+            @if (porLaApp()) {
+              <span class="mr-1.5 font-semibold text-emerald-800"
+                [title]="p.editado_por === 'La app' ? 'La completó la app al generar el lote' : 'Sugerencia aceptada por ' + p.editado_por">✓ Resuelta por la app ·</span>
+            } @else if (p.editado_por) {
+              <span class="mr-1.5 font-semibold text-amber-800"
+                [title]="'Arreglo manual de ' + p.editado_por">Arreglo manual · {{ p.editado_por }} ·</span>
+            }
             @if (justificacion()) { <span class="font-semibold">{{ justificacion() }}</span> }
             @if (p.comentario) { <span>{{ justificacion() ? ' · ' : '' }}{{ p.comentario }}</span> }
-            @if (p.editado_por) { <span class="text-muted"> — {{ p.editado_por }}</span> }
           </p>
         }
         @if (rechazo(); as r) { <p class="mt-1 font-semibold text-red-700" role="alert">{{ r }}</p> }
@@ -252,6 +270,7 @@ type Panel = 'ajustar' | 'descartar' | 'detalle' | null;
             </div>
           }
         }
+        </div>
       </td>
     </tr>
     }
@@ -284,13 +303,18 @@ export class FilaPartida {
   protected readonly rechazo = signal<string | null>(null);
 
   protected readonly diferencia = computed(() => diferenciaFila(this.partida()));
-  /** El comprobante por palabras: corta entre «Cobranza N°» y el número, nunca en sus guiones. */
-  protected readonly comprobante = computed(() => (this.partida().certificado || this.partida().documento_erp || '—').split(/\s+/));
+  /** El comprobante en dos partes: el tipo («Cobranza N°») arriba y el número, entero, abajo. */
+  protected readonly comprobante = computed(() => {
+    const palabras = (this.partida().certificado || this.partida().documento_erp || '—').trim().split(/\s+/);
+    const numero = palabras.pop() ?? '—';
+    return { tipo: palabras.join(' '), numero };
+  });
   /** La razón social, o la CUIT si el agente no trae nombre. */
   protected readonly nombre = computed(() => {
     const p = this.partida();
     return p.razon_social?.trim() || formatearCuit(p.cuit) || 'Sin CUIT';
   });
+  protected readonly porLaApp = computed(() => resueltaPorLaApp(this.partida()));
   protected readonly nota = computed(() => {
     const p = this.partida();
     return !!(p.justificacion || p.comentario || p.editado_por);

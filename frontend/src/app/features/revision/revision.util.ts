@@ -41,8 +41,7 @@ export function abierto(estado: EstadoLote): boolean {
 export interface Permisos {
   editar: boolean;
   confirmar: boolean;
-  anular: boolean;
-  /** Borrar del todo un lote cerrado: lo habilita el servidor, para probar. */
+  /** Borrar el lote: abierto, quien prepara (sin motivo); cerrado, un supervisor si el servidor lo permite. */
   eliminar: boolean;
 }
 

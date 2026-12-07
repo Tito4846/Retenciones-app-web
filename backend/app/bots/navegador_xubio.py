@@ -309,6 +309,15 @@ class NavegadorXubio:
 
         return self.ejecutar(recorrer)
 
+    def empresa_actual(self) -> str | None:
+        """La empresa elegida ahora en la ventana de Xubio (lee la página, no lo último que se vio)."""
+
+        def leer(pestana: Any, contexto: Any) -> str | None:
+            self._leer_empresa_activa(pestana)
+            return libro_mayor_xubio.empresa_activa(pestana)
+
+        return self.ejecutar(leer)
+
     # hilo del navegador
 
     def _leer_empresa_activa(self, pestana: Any) -> None:

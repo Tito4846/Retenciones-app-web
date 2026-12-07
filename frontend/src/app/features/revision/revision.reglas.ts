@@ -13,18 +13,19 @@ export type EstadoFila = 'falta_accion' | 'falta_comprobante' | 'en_revision' | 
 /** Faltante de un lado (ARCA o el Mayor): no es una diferencia menor, hay que hacer algo. */
 const FALTANTES = new Set(['N01', 'N02']);
 
-export const ESTADO_FILA: Record<EstadoFila, { texto: string; clase: string; punto: string }> = {
-  falta_accion: { texto: 'Falta acción', clase: 'bg-red-50 text-red-700 ring-red-200', punto: 'bg-red-500' },
-  falta_comprobante: { texto: 'Falta comprobante', clase: 'bg-red-50 text-red-700 ring-red-200', punto: 'bg-red-500' },
-  en_revision: { texto: 'Diferencia en revisión', clase: 'bg-amber-50 text-amber-800 ring-amber-200', punto: 'bg-amber-500' },
-  resuelta: { texto: 'Conciliado', clase: 'bg-emerald-50 text-emerald-700 ring-emerald-200', punto: 'bg-emerald-500' },
-  descartada: { texto: 'Descartada', clase: 'bg-zinc-100 text-zinc-600 ring-zinc-200', punto: 'bg-zinc-400' },
+export const ESTADO_FILA: Record<EstadoFila, { texto: string; clase: string; punto: string; texto_clase: string }> = {
+  falta_accion: { texto: 'Falta acción', clase: 'bg-red-50 text-red-700 ring-red-200', punto: 'bg-red-500', texto_clase: 'text-red-700' },
+  falta_comprobante: { texto: 'Falta comprobante', clase: 'bg-red-50 text-red-700 ring-red-200', punto: 'bg-red-500', texto_clase: 'text-red-700' },
+  en_revision: { texto: 'Diferencia en revisión', clase: 'bg-amber-50 text-amber-800 ring-amber-200', punto: 'bg-amber-500', texto_clase: 'text-amber-700' },
+  resuelta: { texto: 'Conciliado', clase: 'bg-emerald-50 text-emerald-700 ring-emerald-200', punto: 'bg-emerald-500', texto_clase: 'text-emerald-700' },
+  descartada: { texto: 'Descartada', clase: 'bg-zinc-100 text-zinc-600 ring-zinc-200', punto: 'bg-zinc-400', texto_clase: 'text-zinc-500' },
 };
 
 /** Si la partida necesita un archivo que la respalde (ajustes, errores de carga, diferencias de importe). */
 export function pideRespaldo(p: Partida, catalogo: Catalogo | null): boolean {
   if (p.estado === CONCILIADO || p.excluida) return false;
-  if (esRedondeo(p, catalogo)) return false;
+  // Lo que resolvió la app trae su razón: el comprobante se pide para los arreglos manuales.
+  if (resueltaPorLaApp(p) || esRedondeo(p, catalogo)) return false;
   return !!catalogo && (catalogo.codigos_con_respaldo.includes(p.codigo) || catalogo.justificaciones_con_respaldo.includes(p.justificacion));
 }
 
@@ -101,14 +102,14 @@ export const ACCION_SUGERIDA: Record<AccionSugerida, { boton: string; ayuda: str
   RECLASIFICAR_IMPUESTO: { boton: 'Reclasificar', ayuda: 'La justifica como error de carga del impuesto: falta adjuntar el respaldo.' },
   GENERAR_ASIENTO: { boton: 'Cargar en Mayor', ayuda: 'Ajusta el Mayor con el importe de ARCA: cargá el asiento en Xubio y adjuntá el certificado.' },
   RECLAMAR_AGENTE: { boton: 'Reclamar', ayuda: 'La deja aceptada con la nota de reclamarle al agente que la declare en ARCA.' },
-  REVISAR_MANUAL: { boton: 'Revisar', ayuda: 'No hay una acción automática: justificala a mano.' },
+  REVISAR_MANUAL: { boton: 'Tomar ARCA', ayuda: 'Los datos no alcanzan para estar seguros: se toma lo que informa ARCA (razón e importe ajustado). Revisalo y cambialo si hace falta.' },
 };
 
 /** Color del motivo según la confianza del diagnóstico. */
-export const CONFIANZA: Record<Confianza, { texto: string; clase: string }> = {
-  ALTA: { texto: 'Confianza alta', clase: 'bg-emerald-50 text-emerald-800 ring-emerald-200' },
-  MEDIA: { texto: 'Confianza media', clase: 'bg-amber-50 text-amber-800 ring-amber-200' },
-  BAJA: { texto: 'Confianza baja', clase: 'bg-red-50 text-red-700 ring-red-200' },
+export const CONFIANZA: Record<Confianza, { texto: string; clase: string; punto: string }> = {
+  ALTA: { texto: 'Confianza alta', clase: 'bg-emerald-50 text-emerald-800 ring-emerald-200', punto: 'bg-emerald-500' },
+  MEDIA: { texto: 'Confianza media', clase: 'bg-amber-50 text-amber-800 ring-amber-200', punto: 'bg-amber-500' },
+  BAJA: { texto: 'Confianza baja', clase: 'bg-red-50 text-red-700 ring-red-200', punto: 'bg-red-500' },
 };
 
 /** Nadie la tocó todavía: ni justificada, ni comentada, ni descartada (igual que en el servidor). */
@@ -118,10 +119,15 @@ export function sinTocar(p: Partida): boolean {
 
 /** La sugerencia se puede ejecutar con un clic (lo de «revisar a mano» abre el formulario). */
 export function sugerenciaAplicable(p: Partida): boolean {
-  return !!p.accion_sugerida && p.accion_sugerida !== 'REVISAR_MANUAL' && sinTocar(p);
+  return !!p.accion_sugerida && sinTocar(p);
 }
 
 /** Las que resuelve «Resolver sugerencias de alta confianza». */
 export function contarSugerenciasAltas(partidas: Partida[]): number {
   return partidas.filter((p) => p.confianza === 'ALTA' && sugerenciaAplicable(p)).length;
+}
+
+/** La completó la app (al generar el lote o con su sugerencia); si no, es un arreglo manual. */
+export function resueltaPorLaApp(p: Partida): boolean {
+  return p.editado_rol === 'app';
 }

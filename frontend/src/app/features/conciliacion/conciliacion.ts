@@ -1,5 +1,5 @@
 import { CurrencyPipe, DatePipe, NgTemplateOutlet, PercentPipe } from '@angular/common';
-import { Component, ElementRef, computed, effect, inject, linkedSignal, signal, viewChild } from '@angular/core';
+import { Component, ElementRef, computed, effect, inject, linkedSignal, signal, untracked, viewChild } from '@angular/core';
 import { Router } from '@angular/router';
 import {
   CambiosMovimientos,
@@ -18,7 +18,9 @@ import { Alerta } from '../../core/ui/alerta';
 import { Ayuda } from '../../core/ui/ayuda.directive';
 import { Popconfirm } from '../../core/ui/popconfirm';
 import { CampoEditable, EstadoTablaConciliacion, Pestana } from './conciliacion.estado';
-import { PieConciliacion } from './pie-conciliacion';
+import { AvanceAutomatico } from './avance-automatico';
+import { abrirEnGmail, armarMailAviso } from './mail-aviso';
+import { ConexionesStore } from '../../core/services/conexiones.store';
 
 type CampoOrden = 'fecha' | 'razon_social' | 'importe' | 'impuesto';
 
@@ -81,7 +83,6 @@ const PESTANAS: readonly PestanaConfig[] = [
   },
 ];
 
-const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 const PESOS = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' });
 
 /** "2026-10-16" → "16/10/2026". */
@@ -89,43 +90,6 @@ function fechaCorta(iso: string | null): string {
   if (!iso) return 's/f';
   const [a, m, d] = iso.slice(0, 10).split('-');
   return `${d}/${m}/${a}`;
-}
-
-/** "octubre de 2026" (o "septiembre y octubre de 2026") según las fechas de los movimientos. */
-function periodoDe(movs: Retencion[]): string {
-  const meses = [...new Set(movs.map((m) => m.fecha?.slice(0, 7)).filter((m): m is string => !!m))].sort();
-  if (!meses.length) return 'el período';
-  const nombres = meses.map((m) => `${MESES[Number(m.slice(5, 7)) - 1]} de ${m.slice(0, 4)}`);
-  return nombres.length === 1 ? nombres[0] : `${nombres.slice(0, -1).join(', ')} y ${nombres.at(-1)}`;
-}
-
-/** El mensaje para el cliente: lo registrado en el mayor que ARCA no informa. */
-function armarAviso(movs: Retencion[]): string {
-  const total = movs.reduce((s, m) => s + m.importe, 0);
-  const lineas = movs.map((m) => {
-    const tipo = m.tipo === 'Percepcion' ? 'percepción' : 'retención';
-    const impuesto = m.impuesto ? `${tipo} de ${m.impuesto}` : tipo;
-    const comprobante = m.documento ? ` · ${m.documento}` : '';
-    return `• ${fechaCorta(m.fecha)} · ${m.razon_social || 'Sin organización'} · ${impuesto}${comprobante} · ${PESOS.format(m.importe)}`;
-  });
-  return [
-    'Hola, ¿cómo estás?',
-    '',
-    `Al conciliar las retenciones y percepciones de ${periodoDe(movs)} encontramos ${
-      movs.length === 1 ? 'un movimiento registrado' : `${movs.length} movimientos registrados`
-    } en la contabilidad que no ${movs.length === 1 ? 'figura' : 'figuran'} en ARCA (Mis Retenciones):`,
-    '',
-    ...lineas,
-    '',
-    `Total: ${PESOS.format(total)}`,
-    '',
-    'Mientras el agente no lo informe en ARCA no se puede computar en la declaración jurada. Te pedimos que:',
-    '1. Nos confirmes si estos importes efectivamente te los retuvieron o percibieron (o si se trata de otro concepto).',
-    '2. Si corresponde, le pidas al agente el certificado o que rectifique su declaración.',
-    '',
-    'Cualquier duda, quedamos a disposición.',
-    'Saludos.',
-  ].join('\n');
 }
 
 function digitos(texto: string): string {
@@ -141,7 +105,7 @@ function normalizar(texto: string | null | undefined): string {
 
 @Component({
   selector: 'app-conciliacion',
-  imports: [Alerta, Ayuda, CurrencyPipe, DatePipe, NgTemplateOutlet, PercentPipe, PieConciliacion, Popconfirm],
+  imports: [Alerta, AvanceAutomatico, Ayuda, CurrencyPipe, DatePipe, NgTemplateOutlet, PercentPipe, Popconfirm],
   templateUrl: './conciliacion.html',
   // Un estado de tabla por pantalla: al salir se descarta.
   providers: [EstadoTablaConciliacion],
@@ -227,7 +191,42 @@ export class Conciliacion {
       const celda = this.celdaEnEdicion()?.nativeElement;
       if (celda) queueMicrotask(() => (celda.focus(), celda.select?.()));
     });
+    // El cruce pedido desde Importar se sigue acá; al terminar, el lote se arma
+    // solo y se abre en Verificación.
+    effect(() => {
+      const taskId = this.store.taskId();
+      if (this.store.abrirAlTerminar() && this.store.fase() === 'completado' && taskId) {
+        this.store.abrirAlTerminar.set(false);
+        this.abriendoLote.set(true);
+        untracked(() => this.lotes.aVerificacion(taskId));
+      }
+    });
   }
+
+  /** Se está armando el lote del cruce recién terminado: no se muestra el resultado, se va a Verificación. */
+  protected readonly abriendoLote = signal(false);
+  /** La ventana «Detalle del cruce» (motivos de la diferencia y avance por impuesto). */
+  protected readonly verDetalleCruce = signal(false);
+  /** Qué pasa al tocar «Subir a verificación» (las discrepancias se justifican allá). */
+  protected readonly ayudaLote = computed(() => {
+    if (!this.sesion.puedePreparar()) return 'Tu sesión terminó: volvé a ingresar.';
+    const n = this.store.resumen()?.partidas_a_revisar ?? 0;
+    return n
+      ? `Quedan ${n} ${n === 1 ? 'discrepancia' : 'discrepancias'}: el lote se arma igual y cada una se justifica en «Subir a verificación».`
+      : 'Todo concilió: el lote va directo a verificación.';
+  });
+  /** «Traer y conciliar» en curso (o que falló): la tarjeta con los pasos de los bots. */
+  protected readonly verAvance = computed(
+    () =>
+      !this.abriendoLote() &&
+      !(this.store.fase() === 'completado' && this.store.abrirAlTerminar()) &&
+      this.store.origen() === 'automatico' &&
+      (this.store.ocupado() || this.store.fase() === 'error'),
+  );
+  /** Los resultados, salvo mientras se abre el lote (si el lote falla, quedan acá con el aviso). */
+  protected readonly verResultado = computed(
+    () => !!this.store.resumen() && !this.store.abrirAlTerminar() && (!this.abriendoLote() || !!this.lotes.errorCruce()),
+  );
 
   protected enEdicion(item: Retencion, campo: CampoEditable): boolean {
     return this.tabla.enEdicion(item, campo);
@@ -518,7 +517,7 @@ export class Conciliacion {
   protected readonly tablaExpandida = signal(false);
 
   /**
-   * «Generar Lote para Revisión»: se confirma, no se completa. Cliente, CUIT y
+   * «Subir a verificación»: se confirma, no se completa. Cliente, CUIT y
    * período salen del cruce; solo se escribe lo que los archivos subidos a mano
    * no dicen. Si ya hay un lote corregible de ese cliente y período, suma una versión.
    */
@@ -593,74 +592,33 @@ export class Conciliacion {
     this.filtros.set({ impuesto: new Set([impuesto || 'Sin identificar']) });
   }
 
-  // --- Avisar al cliente lo que falta en ARCA
-  /** Ids de "Faltan en ARCA" elegidos; se vacía con cada resultado nuevo o al emparejar. */
-  protected readonly seleccion = linkedSignal<unknown, Set<string>>({
-    source: () => this.store.detalle(),
-    computation: () => new Set(),
-  });
-  protected readonly seleccionadas = computed(() => {
-    const ids = this.seleccion();
-    return (this.store.detalle()?.faltan_en_arca ?? []).filter((m) => !!m.id && ids.has(m.id)).map(this.conEdicion);
-  });
-  protected readonly totalSeleccionado = computed(() => this.seleccionadas().reduce((s, m) => s + m.importe, 0));
-  /** Cuántos de "Faltan en ARCA" hay elegidos: ninguno, algunos o todos. */
-  protected readonly marcaTodas = computed<'todas' | 'algunas' | 'ninguna'>(() => {
-    const elegidas = this.seleccionadas().length;
-    const total = this.store.detalle()?.faltan_en_arca.length ?? 0;
-    return !elegidas ? 'ninguna' : elegidas === total ? 'todas' : 'algunas';
-  });
+  // --- Avisar al cliente lo que falta en ARCA: van todos (menos los quitados), con lo editado.
+  protected readonly paraAvisar = computed(() =>
+    (this.store.detalle()?.faltan_en_arca ?? []).filter((m) => !this.eliminado(m)).map(this.conEdicion),
+  );
 
-  protected elegida(item: Retencion): boolean {
-    return !!item.id && this.seleccion().has(item.id);
-  }
+  // «Avisar al cliente»: como en control-fct, copia el mail con la tabla y abre Gmail (Ctrl+V para pegarlo).
+  protected readonly enviandoAviso = signal(false);
+  protected readonly avisoMail = signal<{ texto: string; tipo: 'ok' | 'error' } | null>(null);
+  private readonly conexiones = inject(ConexionesStore);
+  private timerAviso?: ReturnType<typeof setTimeout>;
 
-  protected alternar(item: Retencion): void {
-    if (!item.id) return;
-    this.seleccion.update((s) => {
-      const nueva = new Set(s);
-      if (!nueva.delete(item.id!)) nueva.add(item.id!);
-      return nueva;
-    });
-  }
-
-  protected quitarSeleccion(): void {
-    this.seleccion.set(new Set());
-  }
-
-  /** Elige todos los de "Faltan en ARCA" (también los que no entran en la tarjeta) o ninguno. */
-  protected alternarTodas(): void {
-    const todas = this.store.detalle()?.faltan_en_arca ?? [];
-    this.seleccion.set(
-      this.marcaTodas() === 'todas' ? new Set() : new Set(todas.flatMap((m) => (m.id ? [m.id] : []))),
-    );
-  }
-
-  protected readonly aviso = signal<string | null>(null);
-  protected readonly copiado = signal(false);
-
-  protected abrirAviso(): void {
-    this.copiado.set(false);
-    this.aviso.set(armarAviso(this.seleccionadas()));
-  }
-
-  protected async copiarAviso(): Promise<void> {
-    const texto = this.aviso();
-    if (!texto) return;
+  protected async abrirAviso(): Promise<void> {
+    const movs = this.paraAvisar();
+    if (!movs.length || this.enviandoAviso()) return;
+    this.enviandoAviso.set(true);
     try {
-      await navigator.clipboard.writeText(texto);
-      this.copiado.set(true);
-      setTimeout(() => this.copiado.set(false), 2000);
-    } catch {
-      this.copiado.set(false);
+      const mail = armarMailAviso(movs, { empresa: this.store.resumen()?.empresa });
+      this.mostrarAvisoMail(await abrirEnGmail(mail, { para: '', cuenta: this.conexiones.xubio()?.usuario }));
+    } finally {
+      this.enviandoAviso.set(false);
     }
   }
 
-  protected enviarPorCorreo(): void {
-    const texto = this.aviso();
-    if (!texto) return;
-    const asunto = 'Retenciones y percepciones que no figuran en ARCA';
-    window.location.href = `mailto:?subject=${encodeURIComponent(asunto)}&body=${encodeURIComponent(texto)}`;
+  private mostrarAvisoMail(a: { texto: string; tipo: 'ok' | 'error' }): void {
+    clearTimeout(this.timerAviso);
+    this.avisoMail.set(a);
+    this.timerAviso = setTimeout(() => this.avisoMail.set(null), 6000);
   }
 
   /** Porcentaje de lo informado por ARCA que quedó conciliado (por importe). */
@@ -746,6 +704,16 @@ export class Conciliacion {
     if (!arca?.id || !mayor.id) return;
     this.store.emparejar(arca.id, mayor.id);
     this.eligiendoPara.set(null);
+  }
+
+  /** Frena el cruce y vuelve a Importar, con el formulario como estaba, para corregir y reintentar. */
+  protected cancelarCruce(): void {
+    this.store.cancelar();
+    this.volverAImportar();
+  }
+
+  protected volverAImportar(): void {
+    this.router.navigate(['/importar']);
   }
 
   protected importarOtros(): void {

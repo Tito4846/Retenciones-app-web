@@ -153,8 +153,7 @@ def resolucion_segura(p: dict) -> dict | None:
         return {"justificacion": "aceptada", "comentario": P.AUTO_ACEPTABLES[p["codigo"]]}
     if p["codigo"] == "D01" and 0 < diferencia <= tolerancia_auto_conciliar() and p.get("importe_ajustado") is None:
         return {"justificacion": "aceptada", "importe_ajustado": p["importe_fisco"],
-                "comentario": f"Diferencia menor (redondeo) de {_pesos(diferencia)}: se toma el importe de ARCA "
-                              "(resuelto automáticamente)."}
+                "comentario": f"Diferencia menor (redondeo) de {_pesos(diferencia)}: se toma el importe de ARCA."}
     return None
 
 
@@ -334,21 +333,42 @@ def clasificar(partidas: list[dict], vecinas: Iterable[dict] = ()) -> dict[str, 
     return diagnosticos
 
 
+def _monto(importe: Decimal | None) -> str:
+    return str((importe or Decimal(0)).quantize(Decimal("0.01")))
+
+
 def cambios(p: dict, d: dict) -> dict | None:
-    """Los cambios de la partida con que se ejecuta la acción sugerida, o None si la tiene que ver una persona."""
+    """
+    La solución completa de la partida según lo que se sabe de ella: razón,
+    importe ajustado (lo que debería decir el Mayor) y comentario. Siempre da
+    una; la persona la puede cambiar. Cuando los datos no alcanzan para estar
+    seguros, se toma lo que informa ARCA, que es lo oficial.
+    """
     accion, detalle = d["accion_sugerida"], d["detalle_diagnostico"]
-    nota = f"{d['motivo_detectado']}: {detalle} (sugerencia aplicada)"
+    nota = f"{d['motivo_detectado']}: {detalle}"
+    arca, mayor = _monto(_arca(p)), _monto(_mayor(p))
+    # En el Mayor sobra (N02) o falta (N01) el asiento: lo que debería decir es 0 o lo de ARCA.
+    segun_arca = "0.00" if p["codigo"] == "N02" else arca
     if accion == "AUTO_CONCILIAR":
-        segura = resolucion_segura({**p, "flags": []})
-        return segura or ({"justificacion": "aceptada", "comentario": nota} if _arca(p) == _mayor(p) else None)
+        if segura := resolucion_segura({**p, "flags": []}):
+            return {**segura, "importe_ajustado": segura.get("importe_ajustado") or arca}
+        return {"justificacion": "aceptada" if arca == mayor else "ajuste", "importe_ajustado": arca, "comentario": nota}
     if accion == "DIFERIR_PERIODO":
-        return {"justificacion": "temporal", "comentario": nota}
+        # Se registra en otro período: acá el Mayor queda como está.
+        return {"justificacion": "temporal", "importe_ajustado": mayor, "comentario": nota}
     if accion == "ANULAR_INTERNO":
-        return {"excluida": 1, "comentario": nota}
+        return {"excluida": 1, "justificacion": "error_carga", "importe_ajustado": "0.00", "comentario": nota}
     if accion == "RECLASIFICAR_IMPUESTO":
-        return {"justificacion": "error_carga", "comentario": nota}
+        return {"justificacion": "error_carga", "importe_ajustado": segun_arca, "comentario": nota}
     if accion == "GENERAR_ASIENTO":
-        return {"justificacion": "ajuste", "importe_ajustado": p["importe_fisco"], "comentario": nota}
+        return {"justificacion": "ajuste", "importe_ajustado": arca, "comentario": nota}
     if accion == "RECLAMAR_AGENTE":
-        return {"justificacion": "aceptada", "comentario": nota}
+        # El Mayor está bien: falta que el agente la declare.
+        return {"justificacion": "aceptada", "importe_ajustado": mayor, "comentario": nota}
+    if accion == "REVISAR_MANUAL":
+        if p["codigo"] in ("N01", "N02"):
+            return {"justificacion": "error_carga", "importe_ajustado": segun_arca,
+                    "comentario": f"{nota} Se toma lo que informa ARCA."}
+        return {"justificacion": "ajuste" if arca != mayor else "error_carga", "importe_ajustado": arca,
+                "comentario": f"{nota} Se toma el importe de ARCA."}
     return None

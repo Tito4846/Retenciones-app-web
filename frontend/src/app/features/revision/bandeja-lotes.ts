@@ -7,23 +7,31 @@ import { abierto, CONCILIADO, ESTADOS, nombreEmpresa, periodo, pesos, tieneNombr
 
 type Bandeja = 'abiertos' | 'cerrados';
 
+const PLEGADA = 'lotes.bandeja.plegada';
+
 const PESTANAS: { id: Bandeja; titulo: string }[] = [
   { id: 'abiertos', titulo: 'Por confirmar' },
   { id: 'cerrados', titulo: 'Cerrados' },
 ];
 
-/** Columna izquierda: la bandeja de lotes. Elegir uno lo abre en el panel de la derecha. */
+/** Franja de arriba: la lista de lotes, en tarjetas chicas que se pueden ocultar. Elegir uno lo abre abajo. */
 @Component({
   selector: 'app-bandeja-lotes',
   imports: [RouterLink],
-  host: { class: 'flex min-h-0 flex-col rounded-2xl border border-line bg-white' },
+  host: { class: 'block rounded-2xl border border-line bg-white shadow-sm' },
   template: `
-    <div class="space-y-2 border-b border-line p-3">
-      <h2 class="px-1 text-sm font-semibold">Lotes</h2>
-      <div class="grid grid-cols-2 gap-1 rounded-lg bg-canvas p-1 text-xs font-semibold" role="tablist" aria-label="Bandejas">
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2">
+      <button type="button" (click)="alternar()" [attr.aria-expanded]="!plegada()" aria-controls="lista-lotes"
+        class="flex items-center gap-2 rounded-lg px-2 py-1 text-sm font-semibold hover:bg-canvas">
+        <svg class="h-4 w-4 text-muted transition-transform" [class.-rotate-90]="plegada()" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+          <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 0 1 1.06.02L10 11.06l3.71-3.83a.75.75 0 1 1 1.08 1.04l-4.25 4.39a.75.75 0 0 1-1.08 0L5.21 8.27a.75.75 0 0 1 .02-1.06Z" clip-rule="evenodd" />
+        </svg>
+        Lotes
+      </button>
+      <div class="flex gap-1 rounded-lg bg-canvas p-0.5 text-xs font-semibold" role="tablist" aria-label="Bandejas">
         @for (t of pestanas; track t.id) {
-          <button type="button" role="tab" [attr.aria-selected]="bandeja() === t.id" (click)="elegida.set(t.id)"
-            class="flex flex-col items-center justify-center gap-0.5 rounded-md px-1 py-1.5 leading-tight"
+          <button type="button" role="tab" [attr.aria-selected]="bandeja() === t.id" (click)="elegir(t.id)"
+            class="flex items-center gap-1.5 rounded-md px-2.5 py-1"
             [class]="bandeja() === t.id ? 'bg-white text-ink shadow-sm' : 'text-muted hover:text-ink'">
             {{ t.titulo }}
             <span class="rounded-full px-1.5 tabular-nums"
@@ -31,51 +39,56 @@ const PESTANAS: { id: Bandeja; titulo: string }[] = [
           </button>
         }
       </div>
-      <input type="search" [value]="busqueda()" (input)="busqueda.set($any($event.target).value)" aria-label="Buscar lotes"
-        placeholder="Buscar cliente, CUIT o período…"
-        class="w-full rounded-lg border border-line px-3 py-2 text-sm outline-none focus:border-brand-400" />
-    </div>
-    <ul class="min-h-0 flex-1 divide-y divide-line overflow-y-auto">
-      @for (l of visibles(); track l.id) {
-        <li>
-          <!-- Lo justo para elegir: nombre, monto, CUIT y período, pendientes y estado. En qué está, al pasar el mouse. -->
-          <button type="button" (click)="seleccion.set(l.id)" class="w-full border-l-4 px-4 py-3 text-left transition-colors"
-            [attr.aria-current]="store.detalle()?.lote?.id === l.id ? 'true' : null" [title]="situacion(l)"
-            [class]="(store.detalle()?.lote?.id === l.id ? 'bg-brand-50 ' : 'hover:bg-canvas ') + 'border-transparent'">
-            <div class="flex items-baseline justify-between gap-2">
-              <p class="min-w-0 truncate font-semibold" [title]="nombreEmpresa(l.empresa, l.cuit_empresa)">{{ nombreEmpresa(l.empresa, l.cuit_empresa) }}</p>
-              <p class="shrink-0 text-sm font-semibold tabular-nums">{{ pesos(monto(l)) }}</p>
-            </div>
-            <p class="mt-0.5 truncate text-xs text-slate-600 tabular-nums">
-              @if (l.cuit_empresa && tieneNombre(l.empresa)) { CUIT {{ l.cuit_empresa }} · }{{ periodo(l.periodo) }}
-            </p>
-            <div class="mt-2 flex items-center justify-between gap-2 text-xs">
-              <p class="min-w-0 truncate font-semibold">
-                @if (excepciones(l); as n) {
-                  <span [class]="l.sin_completar ? 'text-amber-800' : 'text-emerald-700'">{{ l.sin_completar ? (l.sin_completar === 1 ? '1 pendiente' : l.sin_completar + ' pendientes') : 'Sin pendientes' }}</span>
-                } @else {
-                  <span class="text-emerald-700">Sin excepciones</span>
-                }
-                @if (l.observaciones_abiertas) { <span class="text-red-700"> · {{ l.observaciones_abiertas }} obs.</span> }
-              </p>
-              <span class="shrink-0 rounded-full px-2 py-0.5 font-semibold ring-1" [class]="estados[l.estado].clase">{{ estados[l.estado].titulo }}</span>
-            </div>
-          </button>
-        </li>
-      } @empty {
-        <li class="px-4 py-10 text-center text-sm text-muted">
-          @if (store.cargando()) {
-            Cargando…
-          } @else if (bandeja() === 'abiertos' && store.lotes().length) {
-            No hay lotes por confirmar.
-          } @else if (store.lotes().length) {
-            No hay lotes acá.
-          } @else {
-            Todavía no hay lotes. Se arman solos al terminar una conciliación en <a routerLink="/importar" class="font-semibold text-brand-700 underline">Importar</a>.
-          }
-        </li>
+      @if (!plegada()) {
+        <input type="search" [value]="busqueda()" (input)="busqueda.set($any($event.target).value)" aria-label="Buscar lotes"
+          placeholder="Buscar cliente, CUIT o período…"
+          class="w-64 rounded-lg border border-line px-3 py-1.5 text-sm outline-none focus:border-brand-400" />
       }
-    </ul>
+      <button type="button" (click)="alternar()" class="ml-auto text-xs font-semibold text-brand-700 hover:underline">
+        {{ plegada() ? 'Mostrar lotes' : 'Ocultar' }}
+      </button>
+    </div>
+    @if (!plegada()) {
+      <ul id="lista-lotes" class="flex gap-2 overflow-x-auto border-t border-line px-3 py-2.5">
+        @for (l of visibles(); track l.id) {
+          @let elegido = store.detalle()?.lote?.id === l.id;
+          <li class="w-64 shrink-0">
+            <!-- Lo justo para elegir: nombre y estado; período, monto y pendientes. En qué está, al pasar el mouse. -->
+            <button type="button" (click)="seleccion.set(l.id)" class="w-full rounded-xl border px-3 py-2 text-left transition-colors"
+              [attr.aria-current]="elegido ? 'true' : null" [title]="situacion(l)"
+              [class]="elegido ? 'border-brand-400 bg-brand-50' : 'border-line hover:bg-canvas'">
+              <div class="flex items-center justify-between gap-2">
+                <p class="min-w-0 truncate text-sm font-semibold" [title]="nombreEmpresa(l.empresa, l.cuit_empresa)">{{ nombreEmpresa(l.empresa, l.cuit_empresa) }}</p>
+                <span class="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1" [class]="estados[l.estado].clase">{{ estados[l.estado].titulo }}</span>
+              </div>
+              <p class="mt-1 flex items-center justify-between gap-2 text-xs tabular-nums">
+                <span class="min-w-0 truncate text-slate-600">{{ periodo(l.periodo) }} · {{ pesos(monto(l)) }}</span>
+                <span class="shrink-0 font-semibold">
+                  @if (excepciones(l)) {
+                    <span [class]="l.sin_completar ? 'text-amber-800' : 'text-emerald-700'">{{ l.sin_completar ? (l.sin_completar === 1 ? '1 pendiente' : l.sin_completar + ' pend.') : 'Sin pend.' }}</span>
+                  } @else {
+                    <span class="text-emerald-700">Sin excep.</span>
+                  }
+                  @if (l.observaciones_abiertas) { <span class="text-red-700"> · {{ l.observaciones_abiertas }} obs.</span> }
+                </span>
+              </p>
+            </button>
+          </li>
+        } @empty {
+          <li class="px-2 py-3 text-sm text-muted">
+            @if (store.cargando()) {
+              Cargando…
+            } @else if (bandeja() === 'abiertos' && store.lotes().length) {
+              No hay lotes por confirmar.
+            } @else if (store.lotes().length) {
+              No hay lotes acá.
+            } @else {
+              Todavía no hay lotes. Se arman solos al terminar una conciliación en <a routerLink="/importar" class="font-semibold text-brand-700 underline">Importar</a>.
+            }
+          </li>
+        }
+      </ul>
+    }
   `,
 })
 export class BandejaLotes {
@@ -95,6 +108,8 @@ export class BandejaLotes {
   protected readonly elegida = signal<Bandeja | null>(null);
   protected readonly bandeja = computed<Bandeja>(() => this.elegida() ?? (this.cantidades().abiertos || !this.cantidades().cerrados ? 'abiertos' : 'cerrados'));
   protected readonly busqueda = signal('');
+  /** Oculta, la lista deja más lugar al lote; se recuerda entre visitas. */
+  protected readonly plegada = signal(localStorage.getItem(PLEGADA) === '1');
   protected readonly yo = computed(() => this.sesion.usuario()?.id ?? '');
 
   protected readonly cantidades = computed(() => {
@@ -123,6 +138,17 @@ export class BandejaLotes {
       abierto = clave;
       untracked(() => this.store.abrir(id));
     });
+  }
+
+  protected alternar(): void {
+    this.plegada.update((v) => !v);
+    localStorage.setItem(PLEGADA, this.plegada() ? '1' : '0');
+  }
+
+  /** Cambiar de bandeja con la lista oculta la vuelve a mostrar: si no, no se ve qué cambió. */
+  protected elegir(b: Bandeja): void {
+    this.elegida.set(b);
+    if (this.plegada()) this.alternar();
   }
 
   /** Abierto (por confirmar) o cerrado (confirmado o anulado). */

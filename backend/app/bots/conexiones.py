@@ -25,6 +25,7 @@ from app.services.importador_mayor import (
 )
 from app.services.importador_mayor import unir as unir_mayores
 from app.services.impuestos import impuesto_de_texto
+from app.services.conciliador import SIMILITUD_RAZON_SOCIAL, _similitud
 from app.services.tareas import ErrorDeConexion, _leer
 from app.services.tools import OperacionCancelada, formatear_cuit, normalizar_cuit, nunca_cancelada
 
@@ -167,6 +168,8 @@ def traer_automatico(
        persona y en «Cuenta» elige la del impuesto y el tipo de ARCA. Lo que
        muestra Xubio es lo que se cruza.
     """
+    # Antes de pedirle nada a ARCA: el bot no cambia de empresa en Xubio.
+    _exigir_empresa_xubio(empresa, cuit_retenido)
     if desde_pc():
         return _traer_desde_pc(cuit_retenido, desde, hasta, impuestos or [], tipo, cuit_agente, avance, cancelada, empresa)
     opciones = (arca.formulario() or {}).get("impuestos", [])
@@ -227,6 +230,7 @@ def _traer_desde_pc(cuit_retenido: str, desde: date, hasta: date, impuestos: lis
     if not xubio.conectado:
         conectar_lo_que_falte()
         esperar_conexiones(avance, cancelada)
+        _exigir_empresa_xubio(empresa, cuit_retenido)
     return retenciones, libro_mayor_de_la_consulta(desde, hasta, nombres, tipo, avance, cancelada,
                                                    cuit_retenido=cuit_retenido)
 
@@ -286,6 +290,27 @@ def _exigir_periodo(mayor: LecturaMayor, desde: date, hasta: date) -> None:
         raise ErrorPantallaXubio(
             f"Xubio devolvió asientos del {min(fechas):%d/%m/%Y} al {max(fechas):%d/%m/%Y}, "
             f"fuera del período pedido."
+        )
+
+
+def _exigir_empresa_xubio(empresa: str, cuit_retenido: str) -> None:
+    """
+    Si la ventana de Xubio está en otra empresa que la que se va a conciliar,
+    se corta en el acto, sin consultar ARCA: el bot no cambia de empresa solo
+    ni concilia con la que haya quedado abierta. Por nombre (la ventana no
+    muestra la CUIT); al leer el reporte se vuelve a controlar por CUIT.
+    """
+    if not empresa.strip() or not xubio.conectado:
+        return
+    try:
+        activa = xubio.empresa_actual()
+    except (XubioDesconectado, ErrorXubio):
+        return  # se ve al pedir el Libro Mayor
+    if activa and _similitud(activa, empresa) < SIMILITUD_RAZON_SOCIAL:
+        cuit = f" (CUIT {formatear_cuit(cuit_retenido)})" if cuit_retenido else ""
+        raise ErrorDeConexion(
+            f"Xubio está abierto en {activa}, no en {empresa}{cuit}. El bot no cambia de empresa: "
+            f"elegí {empresa} en la ventana de Xubio y volvé a conciliar."
         )
 
 

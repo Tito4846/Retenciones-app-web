@@ -1,20 +1,53 @@
-<header class="mb-6 flex flex-wrap items-center justify-between gap-4">
-  <div class="min-w-0">
+<header class="mb-4 flex flex-wrap items-center justify-between gap-4 lg:flex-nowrap">
+  <div class="min-w-0 flex-1">
     <h1 class="text-2xl font-semibold">Conciliación de retenciones</h1>
     @if (store.resumen(); as r) {
-      <p class="mt-1 text-muted">
+      <p class="mt-1 truncate text-sm text-muted">
         @if (r.empresa) { {{ r.empresa }} · }@if (r.cuit_empresa) { CUIT {{ r.cuit_empresa }} · }{{ periodo(r.periodo ?? '') }}
       </p>
     }
   </div>
+  <div class="flex shrink-0 flex-wrap items-center gap-2">
+  @if (verResultado() && store.resumen()) {
+    <button
+      type="button"
+      (click)="store.exportar()"
+      [disabled]="!store.puedeExportar()"
+      class="rounded-lg border border-line bg-white px-3 py-2 text-sm font-semibold transition-colors hover:bg-canvas disabled:cursor-not-allowed disabled:opacity-50"
+    >
+      {{ store.exportando() ? 'Generando Excel…' : 'Exportar Excel' }}
+    </button>
+    <button
+      type="button"
+      (click)="verDetalleCruce.set(true)"
+      class="rounded-lg border border-line bg-white px-3 py-2 text-sm font-semibold transition-colors hover:bg-canvas"
+    >
+      Detalle del cruce
+    </button>
+  }
   <button
     type="button"
     (click)="importarOtros()"
     [disabled]="store.ocupado()"
-    class="rounded-lg border border-line bg-white px-4 py-2.5 font-semibold transition-colors hover:bg-canvas disabled:opacity-50"
+    class="rounded-lg border border-line bg-white px-3 py-2 text-sm font-semibold transition-colors hover:bg-canvas disabled:opacity-50"
   >
     Nueva conciliación
   </button>
+  @if (verResultado() && store.resumen()) {
+    <!-- La salida de la conciliación: arma el lote en «Subir a verificación» -->
+    <span class="inline-flex" [appAyuda]="ayudaLote()">
+      <button
+        type="button"
+        (click)="abrirEnvio()"
+        [disabled]="!store.puedeExportar() || !sesion.puedePreparar()"
+        class="inline-flex items-center gap-2 rounded-lg bg-brand-700 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand-800 disabled:pointer-events-none disabled:opacity-50"
+      >
+        Subir a verificación
+        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14" /><path d="m12 5 7 7-7 7" /></svg>
+      </button>
+    </span>
+  }
+  </div>
 </header>
 
 @if (store.errorExportacion(); as mensaje) {
@@ -26,56 +59,63 @@
     [titulo]="store.avisos().length ? 'Revisá que los dos archivos sean del mismo cruce' : ''" />
 }
 
-@if (store.resumen(); as r) {
+@if (verResultado() && store.resumen(); as r) {
 
   @let dif = r.diferencia ?? 0;
-  <section class="mb-6 grid divide-y divide-line rounded-2xl border border-line bg-white md:grid-cols-3 md:divide-x md:divide-y-0">
-    <div class="p-6">
-      <p class="text-sm text-muted">Informado en ARCA</p>
-      <p class="mt-1 text-3xl font-semibold tabular-nums">{{ r.importe_arca ?? 0 | currency: 'ARS' : 'symbol-narrow' }}</p>
+  <!-- Totales y tarjetas de estado en una sola franja: la tabla de abajo gana alto -->
+  <div class="mb-4 space-y-3">
+  <section class="grid divide-y divide-line rounded-2xl border border-line bg-white md:grid-cols-3 md:divide-x md:divide-y-0">
+    <div class="px-6 py-2.5">
+      <p class="text-sm font-medium text-muted">Informado en ARCA</p>
+      <p class="mt-0.5 text-2xl font-semibold tabular-nums">{{ r.importe_arca ?? 0 | currency: 'ARS' : 'symbol-narrow' }}</p>
     </div>
-    <div class="p-6">
-      <p class="text-sm text-muted">Registrado en Mayor</p>
-      <p class="mt-1 text-3xl font-semibold tabular-nums">{{ r.importe_mayor ?? 0 | currency: 'ARS' : 'symbol-narrow' }}</p>
+    <div class="px-6 py-2.5">
+      <p class="text-sm font-medium text-muted">Registrado en Mayor</p>
+      <p class="mt-0.5 text-2xl font-semibold tabular-nums">{{ r.importe_mayor ?? 0 | currency: 'ARS' : 'symbol-narrow' }}</p>
     </div>
-    <div class="p-6">
-      <p class="text-sm text-muted">Diferencia Neta</p>
-      <p class="mt-1 text-3xl font-semibold tabular-nums" [class]="dif === 0 ? 'text-emerald-700' : 'text-red-600'">{{ dif | currency: 'ARS' : 'symbol-narrow' }}</p>
+    <div class="px-6 py-2.5">
+      <p class="text-sm font-medium text-muted">Diferencia Neta</p>
+      <p class="mt-0.5 text-2xl font-semibold tabular-nums" [class]="dif === 0 ? 'text-emerald-700' : 'text-red-600'">{{ dif | currency: 'ARS' : 'symbol-narrow' }}</p>
     </div>
   </section>
 
   <!-- Tarjetas de estado: filtran la tabla de abajo -->
-  <div class="mb-6 grid gap-4 md:grid-cols-3">
+  <div class="grid gap-3 md:grid-cols-3">
     @for (p of tarjetas; track p.id) {
       @let activa = pestanaActiva() === p.id;
       @let exactos = p.id === 'conciliados';
       @let cuantas = exactos ? (r.partidas_exactas ?? 0) : cantidad(p.id);
+      @let tono = p.tono === 'rojo' ? 'rojo' : p.tono === 'ambar' ? 'ambar' : 'verde';
+      <!-- Siempre con su color (se leen de un vistazo); la elegida, resaltada -->
       <button
         type="button"
         (click)="elegirPestana(p.id)"
         [attr.aria-pressed]="activa"
-        class="rounded-2xl border-2 p-6 text-left transition-all hover:shadow-sm"
-        [class]="activa
-          ? (p.tono === 'rojo' ? 'border-red-400 bg-red-50/60' : p.tono === 'ambar' ? 'border-amber-400 bg-amber-50/60' : 'border-emerald-500 bg-emerald-50/60')
-          : 'border-line bg-white'"
+        class="relative overflow-hidden rounded-2xl border py-2.5 pr-5 pl-6 text-left transition-colors"
+        [class]="{
+          rojo: activa ? 'border-red-300 bg-red-50/60' : 'border-line bg-white hover:bg-red-50/30',
+          ambar: activa ? 'border-amber-300 bg-amber-50/60' : 'border-line bg-white hover:bg-amber-50/30',
+          verde: activa ? 'border-emerald-300 bg-emerald-50/60' : 'border-line bg-white hover:bg-emerald-50/30'
+        }[tono]"
       >
-        <span class="flex items-center gap-2 font-semibold">
-          <span class="h-2.5 w-2.5 rounded-full" [class]="p.tono === 'rojo' ? 'bg-red-500' : p.tono === 'ambar' ? 'bg-amber-500' : 'bg-emerald-500'"></span>
-          {{ exactos ? 'Conciliados Exactos' : p.titulo }}
-        </span>
-        <span class="mt-3 block text-4xl font-bold tabular-nums" [class]="p.tono === 'rojo' ? 'text-red-600' : p.tono === 'ambar' ? 'text-amber-600' : 'text-emerald-700'">
-          {{ cuantas }}
-          <span class="text-base font-semibold">{{ cuantas === 1 ? 'partida' : 'partidas' }}</span>
-        </span>
-        <span class="mt-1 block min-h-5 text-sm text-muted tabular-nums">
-          @if (!exactos) {
-            {{ importe(p.id) | currency: 'ARS' : 'symbol-narrow' }}
-          } @else if (paresObservados()) {
-            + {{ paresObservados() }} con observación
-          }
+        <span class="absolute inset-y-0 left-0 w-1" [class]="{ rojo: 'bg-red-400', ambar: 'bg-amber-400', verde: 'bg-emerald-400' }[tono]" aria-hidden="true"></span>
+        <span class="block truncate text-sm font-semibold" [class]="activa ? { rojo: 'text-red-800', ambar: 'text-amber-900', verde: 'text-emerald-800' }[tono] : 'text-ink'">{{ exactos ? 'Conciliados Exactos' : p.titulo }}</span>
+        <span class="mt-0.5 flex items-baseline justify-between gap-3">
+          <span class="text-2xl font-semibold tabular-nums" [class]="{ rojo: 'text-red-600', ambar: 'text-amber-600', verde: 'text-emerald-700' }[tono]">
+            {{ cuantas }}
+            <span class="text-sm font-normal text-muted">{{ cuantas === 1 ? 'partida' : 'partidas' }}</span>
+          </span>
+          <span class="truncate text-sm text-muted tabular-nums">
+            @if (!exactos) {
+              {{ importe(p.id) | currency: 'ARS' : 'symbol-narrow' }}
+            } @else if (paresObservados()) {
+              + {{ paresObservados() }} con observación
+            }
+          </span>
         </span>
       </button>
     }
+  </div>
   </div>
 
   @if (cantidad('revisar')) {
@@ -83,7 +123,7 @@
       type="button"
       (click)="elegirPestana('revisar')"
       [attr.aria-pressed]="pestanaActiva() === 'revisar'"
-      class="mb-6 flex w-full items-center gap-3 rounded-xl border-2 px-4 py-2.5 text-left text-sm font-semibold text-brand-700 transition-colors hover:bg-brand-50"
+      class="mb-4 flex w-full items-center gap-3 rounded-xl border-2 px-4 py-2 text-left text-sm font-semibold text-brand-700 transition-colors hover:bg-brand-50"
       [class]="pestanaActiva() === 'revisar' ? 'border-brand-600 bg-brand-50' : 'border-line bg-white'"
     >
       {{ cantidad('revisar') }} {{ cantidad('revisar') === 1 ? 'posible par para confirmar' : 'posibles pares para confirmar' }}
@@ -195,6 +235,18 @@
           </button>
         }
         <div class="ml-auto flex flex-wrap items-center gap-2">
+          @if (pestanaActiva() === 'faltan_en_arca' && paraAvisar().length) {
+            <button
+              type="button"
+              (click)="abrirAviso()"
+              [disabled]="enviandoAviso()"
+              [title]="'Copia el correo con los ' + paraAvisar().length + ' movimientos y abre Gmail'"
+              class="inline-flex h-10 items-center gap-1.5 rounded-lg bg-amber-600 px-3 text-sm font-semibold text-white transition-colors hover:bg-amber-700 disabled:opacity-60"
+            >
+              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" /></svg>
+              {{ enviandoAviso() ? 'Abriendo Gmail…' : 'Avisar al cliente' }}
+            </button>
+          }
           <button
             type="button"
             (click)="abrirNuevo()"
@@ -241,34 +293,6 @@
       }
       @if (store.errorGuardado()) {
         <p class="mx-6 mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{{ store.errorGuardado() }}</p>
-      }
-
-      <!-- Lo elegido para avisar al cliente -->
-      @if (pestanaActiva() === 'faltan_en_arca' && cantidad('faltan_en_arca')) {
-        <div
-          class="mx-6 mb-3 flex items-center justify-between gap-3 rounded-lg border px-4 py-2 text-sm"
-          [class]="seleccionadas().length ? 'border-amber-200 bg-amber-50' : 'border-line bg-canvas/40'"
-        >
-          @if (seleccionadas().length) {
-            <p class="text-amber-900">
-              <span class="font-semibold">{{ seleccionadas().length }}</span>
-              {{ seleccionadas().length === 1 ? 'elegido' : 'elegidos' }} ·
-              <span class="font-semibold tabular-nums">{{ totalSeleccionado() | currency: 'ARS' : 'symbol-narrow' }}</span>
-              <button type="button" (click)="quitarSeleccion()" class="ml-2 text-xs font-semibold text-amber-900/60 hover:text-amber-900 hover:underline">Quitar</button>
-            </p>
-          } @else {
-            <span></span>
-          }
-          <button
-            type="button"
-            (click)="abrirAviso()"
-            [disabled]="!seleccionadas().length"
-            class="inline-flex shrink-0 items-center gap-2 rounded-lg bg-amber-600 px-3 py-1.5 font-semibold text-white transition-colors hover:bg-amber-700 disabled:cursor-not-allowed disabled:bg-amber-600/30"
-          >
-            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v12H5.2L4 17.2V4Z" /><path d="M8 9h8M8 12h5" /></svg>
-            Avisar al cliente
-          </button>
-        </div>
       }
 
       @if (nuevos().length) {
@@ -406,8 +430,8 @@
         </div>
       }
 
-      <!-- Caja de alto mediano con su propio scroll; "Ver todo" la estira -->
-      <div class="overflow-auto border-t border-line" [class.max-h-[30rem]]="!tablaExpandida()" (scroll)="ubicarFiltro()">
+      <!-- La caja toma el alto que queda en la pantalla (sin desplazar la página) y tiene su propio scroll; "Ver todo" la estira -->
+      <div class="overflow-auto border-t border-line" [style.max-height]="tablaExpandida() ? null : 'max(12rem, calc(100vh - 30.5rem))'" (scroll)="ubicarFiltro()">
         <table class="w-full min-w-[60rem] table-fixed text-sm">
           <colgroup>
             <col [class]="pestanaActiva() === 'faltan_en_arca' ? 'w-20' : 'w-14'" />
@@ -426,16 +450,6 @@
             <tr>
               <th class="py-3 pl-4">
                 <div class="flex items-center gap-1.5">
-                  @if (pestanaActiva() === 'faltan_en_arca') {
-                    <input
-                      type="checkbox"
-                      [checked]="marcaTodas() === 'todas'"
-                      [indeterminate]="marcaTodas() === 'algunas'"
-                      (change)="alternarTodas()"
-                      aria-label="Elegir todos para avisar al cliente"
-                      class="h-4 w-4 cursor-pointer accent-amber-600"
-                    />
-                  }
                   <button
                     type="button"
                     (click)="alternarTodosDesplegados()"
@@ -476,33 +490,23 @@
                 [class.line-through]="quitada"
                 [title]="quitada ? 'Se quita al guardar' : responsable ? 'Responsable de la diferencia ARCA − Mayor' : 'Clic para ver el resto de los datos'"
               >
-                <td class="py-3.5 pl-4 align-top" [class.border-l-4]="responsable" [class.border-red-500]="responsable">
+                <td class="py-2.5 pl-4 align-top" [class.border-l-4]="responsable" [class.border-red-500]="responsable">
                   <div class="flex items-center gap-1.5">
-                    @if (pestanaActiva() === 'faltan_en_arca') {
-                      <input
-                        type="checkbox"
-                        [checked]="elegida(item)"
-                        (click)="$event.stopPropagation()"
-                        (change)="alternar(item)"
-                        [attr.aria-label]="'Elegir ' + (item.razon_social || 'movimiento') + ' para avisar al cliente'"
-                        class="h-4 w-4 cursor-pointer accent-amber-600"
-                      />
-                    }
                     <span class="grid h-7 w-7 place-items-center rounded-md text-muted">
                       <svg class="h-4 w-4 transition-transform" [class.rotate-90]="abierta" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6" /></svg>
                     </span>
                   </div>
                 </td>
-                <td class="px-4 py-3.5 align-top tabular-nums">
+                <td class="px-4 py-2.5 align-top tabular-nums">
                   <ng-container *ngTemplateOutlet="editable; context: { $implicit: item, campo: 'fecha', texto: fechaCorta(item.fecha) }" />
                 </td>
-                <td class="px-4 py-3.5 align-top font-mono text-[13px] break-words">
+                <td class="px-4 py-2.5 align-top font-mono text-[13px] break-words">
                   <ng-container *ngTemplateOutlet="editable; context: { $implicit: item, campo: campoComprobante(), texto: comprobante(item) }" />
                 </td>
-                <td class="px-4 py-3.5 align-top font-mono text-[13px]">
+                <td class="px-4 py-2.5 align-top font-mono text-[13px]">
                   <ng-container *ngTemplateOutlet="resaltado; context: { $implicit: item.cuit || '—' }" />
                 </td>
-                <td class="px-4 py-3.5 align-top">
+                <td class="px-4 py-2.5 align-top">
                   <ng-container *ngTemplateOutlet="editable; context: { $implicit: item, campo: 'razon_social', texto: item.razon_social || '—', clase: 'font-semibold break-words' }" />
                   <p class="mt-0.5 text-[13px] text-muted">
                     {{ item.impuesto || 'Sin impuesto' }}@if (item.tipo) { · {{ item.tipo === 'Percepcion' ? 'Percepción' : 'Retención' }} }
@@ -512,14 +516,14 @@
                   }
                 </td>
                 @let soloMayor = pestanaActiva() === 'faltan_en_arca';
-                <td class="px-4 py-3.5 text-right align-top font-semibold tabular-nums" [class.text-red-700]="responsable">
+                <td class="px-4 py-2.5 text-right align-top font-semibold tabular-nums" [class.text-red-700]="responsable">
                   @if (soloMayor) {
                     <span class="font-normal text-muted">—</span>
                   } @else {
                     <ng-container *ngTemplateOutlet="editable; context: { $implicit: item, campo: 'importe', texto: pesos(item.importe), clase: 'text-right tabular-nums' }" />
                   }
                 </td>
-                <td class="px-4 py-3.5 text-right align-top font-semibold tabular-nums" [class.text-red-700]="responsable" [class.text-amber-700]="!responsable && item.diferencia_importe">
+                <td class="px-4 py-2.5 text-right align-top font-semibold tabular-nums" [class.text-red-700]="responsable" [class.text-amber-700]="!responsable && item.diferencia_importe">
                   @if (soloMayor) {
                     <ng-container *ngTemplateOutlet="editable; context: { $implicit: item, campo: 'importe', texto: pesos(item.importe), clase: 'text-right tabular-nums' }" />
                   } @else if (pestanaActiva() === 'faltan_en_mayor') {
@@ -689,9 +693,18 @@
     }
   </section>
 
-  <details class="mt-6 overflow-hidden rounded-2xl border border-line bg-white">
-    <summary class="cursor-pointer px-6 py-4 font-semibold">Detalle del cruce</summary>
-    <div class="border-t border-line p-6">
+  <!-- Detalle del cruce: en una ventana, para que la tabla de arriba tenga más alto -->
+  @if (verDetalleCruce()) {
+  <div class="fixed inset-0 z-40 flex items-center justify-center bg-ink/40 p-4" (click)="verDetalleCruce.set(false)" (keydown.escape)="verDetalleCruce.set(false)">
+    <div class="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-xl" (click)="$event.stopPropagation()" role="dialog" aria-modal="true" aria-labelledby="titulo-detalle-cruce">
+    <div class="flex items-center justify-between gap-4 border-b border-line px-6 py-4">
+      <h3 id="titulo-detalle-cruce" class="text-lg font-semibold">Detalle del cruce</h3>
+      <button type="button" (click)="verDetalleCruce.set(false)" aria-label="Cerrar" class="grid h-8 w-8 place-items-center rounded-lg text-muted hover:bg-canvas hover:text-ink">
+        <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
+      </button>
+    </div>
+    <div class="overflow-y-auto">
+    <div class="p-6">
     <!-- Si no da 0: por qué, con lo que suma cada motivo y dónde están las filas -->
     @if ((r.diferencia ?? 0) !== 0 && motivosDiferencia().length) {
       <div class="mt-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3">
@@ -787,24 +800,54 @@
       </div>
     </section>
   }
-  </details>
+    </div>
+    </div>
+  </div>
+  }
 
-  <app-pie-conciliacion
-    [discrepancias]="r.partidas_a_revisar ?? 0"
-    [puedeExportar]="store.puedeExportar()"
-    [exportando]="store.exportando()"
-    [puedePreparar]="sesion.puedePreparar()"
-    (exportar)="store.exportar()"
-    (generarLote)="abrirEnvio()"
-  />
+} @else if (verAvance()) {
+  <!-- «Traer y conciliar»: los pasos de los bots -->
+  @let fallo = store.fase() === 'error';
+  <section class="overflow-hidden rounded-2xl border border-line bg-white shadow-sm">
+    <div class="flex flex-wrap items-center gap-4 border-b border-line px-6 py-5">
+      <span class="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl" [class]="fallo ? 'bg-red-50 text-red-600' : 'bg-brand-50 text-brand-700'">
+        @if (fallo) {
+          <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4M12 17h.01" /><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" /></svg>
+        } @else {
+          <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="12" rx="2" /><path d="M12 8V4M8 4h8M9 13h.01M15 13h.01M9 17h6" /></svg>
+        }
+      </span>
+      <div class="min-w-0 flex-1">
+        <h2 class="text-lg font-semibold">{{ fallo ? 'La conciliación no se pudo completar' : 'Trayendo y conciliando…' }}</h2>
+        <p class="text-sm text-muted">{{ fallo ? 'Corregí lo que indica el paso en rojo y volvé a intentar.' : 'Los bots traen ARCA y el Libro Mayor de Xubio. Al terminar se abre el lote en Verificación.' }}</p>
+      </div>
+      @if (store.ocupado()) {
+        <button type="button" (click)="cancelarCruce()" class="flex items-center gap-2 rounded-lg border border-red-200 bg-white px-4 py-2 text-sm font-semibold text-red-700 transition-colors hover:bg-red-50">
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></svg>
+          Cancelar
+        </button>
+      } @else {
+        <button type="button" (click)="volverAImportar()" class="rounded-lg bg-brand-700 px-5 py-2.5 font-semibold text-white hover:bg-brand-800">
+          Corregir y reintentar
+        </button>
+      }
+    </div>
+    <div class="bg-canvas/50 p-6">
+      <app-avance-automatico />
+    </div>
+  </section>
 } @else {
   <section class="flex min-h-96 flex-col items-center justify-center rounded-2xl border border-line bg-white px-6 text-center">
+    @if (abriendoLote() || (store.fase() === 'completado' && store.abrirAlTerminar())) {
+      <span class="mb-4 h-8 w-8 animate-spin rounded-full border-4 border-brand-100 border-t-brand-600"></span>
+      <p class="text-lg font-semibold">Listo: armando el lote para verificación…</p>
+    } @else {
     @switch (store.fase()) {
       @case ('procesando') {
         <span class="mb-4 h-8 w-8 animate-spin rounded-full border-4 border-brand-100 border-t-brand-600"></span>
         <p class="text-lg font-semibold">Procesando la conciliación…</p>
         <p class="mt-1 text-muted">{{ store.detallePaso() ?? 'Cruzando las retenciones con el Libro Mayor.' }}</p>
-        <button type="button" (click)="store.cancelar()" class="mt-5 rounded-lg border border-red-200 bg-white px-5 py-2.5 font-semibold text-red-700 hover:bg-red-50">
+        <button type="button" (click)="cancelarCruce()" class="mt-5 rounded-lg border border-red-200 bg-white px-5 py-2.5 font-semibold text-red-700 hover:bg-red-50">
           Cancelar
         </button>
       }
@@ -814,8 +857,8 @@
       @case ('error') {
         <p class="text-lg font-semibold text-red-700">La conciliación no se pudo completar</p>
         <p class="mt-1 max-w-xl text-muted">{{ store.error() }}</p>
-        <button type="button" (click)="importarOtros()" class="mt-5 rounded-lg bg-brand-700 px-5 py-2.5 font-semibold text-white hover:bg-brand-800">
-          Volver a importar
+        <button type="button" (click)="volverAImportar()" class="mt-5 rounded-lg bg-brand-700 px-5 py-2.5 font-semibold text-white hover:bg-brand-800">
+          Corregir y reintentar
         </button>
       }
       @default {
@@ -828,6 +871,7 @@
           Ir a Importar
         </button>
       }
+    }
     }
   </section>
 }
@@ -911,44 +955,13 @@
   </div>
 }
 
-@if (aviso() !== null) {
-  <div class="fixed inset-0 z-40 flex items-center justify-center bg-ink/40 p-4" (click)="aviso.set(null)" (keydown.escape)="aviso.set(null)">
-    <div class="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-xl" (click)="$event.stopPropagation()" role="dialog" aria-modal="true" aria-labelledby="titulo-aviso">
-      <div class="flex items-start justify-between gap-4 border-b border-line px-6 py-4">
-        <div>
-          <h3 id="titulo-aviso" class="text-lg font-semibold">Avisar al cliente</h3>
-          <p class="mt-1 text-sm text-muted">
-            {{ seleccionadas().length }} {{ seleccionadas().length === 1 ? 'movimiento' : 'movimientos' }} que ARCA no informa.
-          </p>
-        </div>
-        <p class="shrink-0 text-xl font-semibold tabular-nums">{{ totalSeleccionado() | currency: 'ARS' : 'symbol-narrow' }}</p>
-      </div>
-      <div class="flex-1 overflow-y-auto p-6">
-        <textarea
-          [value]="aviso()"
-          (input)="aviso.set($any($event.target).value)"
-          rows="16"
-          class="w-full resize-y rounded-lg border border-line bg-canvas/30 p-4 text-sm leading-relaxed focus:border-brand-400 focus:ring-2 focus:ring-brand-100 focus:outline-none"
-          aria-label="Texto del aviso"
-        ></textarea>
-      </div>
-      <div class="flex flex-wrap items-center justify-end gap-2 border-t border-line px-6 py-3">
-        <button type="button" (click)="aviso.set(null)" class="mr-auto rounded-lg px-4 py-2 text-sm font-semibold text-muted hover:bg-canvas hover:text-ink">
-          Cerrar
-        </button>
-        <button type="button" (click)="enviarPorCorreo()" class="rounded-lg border border-line px-4 py-2 text-sm font-semibold hover:bg-canvas">
-          Abrir en el correo
-        </button>
-        <button
-          type="button"
-          (click)="copiarAviso()"
-          class="min-w-32 rounded-lg px-4 py-2 text-sm font-semibold text-white transition-colors"
-          [class]="copiado() ? 'bg-emerald-600' : 'bg-brand-700 hover:bg-brand-800'"
-        >
-          {{ copiado() ? '¡Copiado!' : 'Copiar texto' }}
-        </button>
-      </div>
-    </div>
+@if (avisoMail(); as a) {
+  <div
+    role="status"
+    class="fixed right-5 bottom-5 z-50 max-w-md rounded-xl px-4 py-3 text-sm font-semibold text-white shadow-xl"
+    [class]="a.tipo === 'ok' ? 'bg-emerald-600' : 'bg-red-700'"
+  >
+    {{ a.texto }}
   </div>
 }
 
@@ -1013,7 +1026,7 @@
   </div>
 }
 
-<!-- Generar el lote: se confirma, no se completa -->
+<!-- Subir a verificación: se confirma, no se completa -->
 @if (envio(); as f) {
   @let conocido = identidad();
   @let r = store.resumen();
@@ -1026,8 +1039,8 @@
       aria-labelledby="titulo-envio"
     >
       <div class="border-b border-line px-6 py-4">
-        <h3 id="titulo-envio" class="text-lg font-semibold">Generar Lote de Revisión</h3>
-        <p class="mt-1 text-sm text-muted">Se generará el lote en tu bandeja para justificar las diferencias antes de enviarlo al supervisor.</p>
+        <h3 id="titulo-envio" class="text-lg font-semibold">Subir a verificación</h3>
+        <p class="mt-1 text-sm text-muted">Se arma el lote en «Subir a verificación», donde se justifican las diferencias y se confirma.</p>
       </div>
       <div class="space-y-4 px-6 py-5">
         <dl class="grid gap-3 rounded-xl bg-canvas p-4 text-sm sm:grid-cols-[minmax(0,1fr)_auto_auto]">
@@ -1098,7 +1111,7 @@
         <button type="button" (click)="envio.set(null)" class="rounded-lg px-4 py-2 font-semibold text-muted hover:bg-canvas">Cancelar</button>
         <button type="button" (click)="enviar()" [disabled]="enviando() || !f.empresa.trim() || !f.periodo"
           class="rounded-lg bg-brand-700 px-4 py-2 font-semibold text-white hover:bg-brand-800 disabled:cursor-not-allowed disabled:opacity-50">
-          {{ enviando() ? 'Generando…' : 'Generar e ir a Mis Tareas' }}
+          {{ enviando() ? 'Subiendo…' : 'Subir a verificación' }}
         </button>
       </div>
     </div>

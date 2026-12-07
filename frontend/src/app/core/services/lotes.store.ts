@@ -1,4 +1,5 @@
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
+import { VistaDeArchivo } from '../ui/vista-archivo';
 import { Injectable, WritableSignal, computed, effect, inject, signal } from '@angular/core';
 import { Router } from '@angular/router';
 import { Observable, catchError, finalize, map, of, tap } from 'rxjs';
@@ -186,10 +187,6 @@ export class LotesStore {
     return this.accion(pedido).pipe(map((ok) => (ok ? resultado : null)));
   }
 
-  anular(loteId: string, motivo: string): Observable<boolean> {
-    return this.accion(this.http.post<DetalleLote>(`${this.api}/${loteId}/anular`, { motivo }));
-  }
-
   eliminar(loteId: string): Observable<boolean> {
     this.ocupado.set(true);
     this.error.set(null);
@@ -225,6 +222,12 @@ export class LotesStore {
 
   bajarAdjunto(loteId: string, adjuntoId: string, nombre: string): void {
     this.bajar(`${this.api}/${loteId}/adjuntos/${adjuntoId}`, nombre);
+  }
+
+  /** El Excel (o un comprobante .xlsx/.csv) como tabla, para verlo sin descargarlo. */
+  vista(loteId: string, cual: { version: number } | { adjunto: string }): Observable<VistaDeArchivo> {
+    const ruta = 'version' in cual ? `versiones/${cual.version}` : `adjuntos/${cual.adjunto}`;
+    return this.http.get<VistaDeArchivo>(`${this.api}/${loteId}/${ruta}/vista`);
   }
 
   bajarExportacion(loteId: string, exportacionId: string, nombre: string): void {

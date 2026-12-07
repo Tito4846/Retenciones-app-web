@@ -1,10 +1,8 @@
 import { Component, computed, effect, inject, linkedSignal, signal, untracked } from '@angular/core';
-import { RouterLink } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import { environment } from '../../../environments/environment';
-import { PasoAutomatico } from '../../core/models/conciliacion.models';
 import { ConsultaArca as Consulta, ImpuestoArca, TipoRetencion } from '../../core/models/conexiones.models';
 import { ConciliacionStore } from '../../core/services/conciliacion.store';
-import { LotesStore } from '../../core/services/lotes.store';
 import { CuitPipe } from '../../core/cuit.pipe';
 import { ConexionesStore } from '../../core/services/conexiones.store';
 import { SesionService } from '../../core/services/sesion.service';
@@ -20,7 +18,6 @@ export const AYUDA_ACCIONES = {
 } as const;
 
 type Preset = 'mes-anterior' | 'mes-actual' | 'ultimos-3' | 'anio' | 'personalizado';
-type EstadoPaso = 'pendiente' | 'actual' | 'hecho' | 'error';
 
 function isoLocal(fecha: Date): string {
   const mes = String(fecha.getMonth() + 1).padStart(2, '0');
@@ -96,12 +93,6 @@ function mismasListas(a: string[], b: string[]): boolean {
 
 const FORMATO_DIA =new Intl.DateTimeFormat('es-AR', { day: 'numeric', month: 'long', year: 'numeric' });
 
-const PASOS: { id: PasoAutomatico; titulo: string; ayuda: string }[] = [
-  { id: 'arca', titulo: 'Retenciones en ARCA', ayuda: 'Mis Retenciones del mes, el impuesto y el tipo' },
-  { id: 'xubio', titulo: 'Libro Mayor de Xubio', ayuda: 'Mismas fechas, la cuenta de ese impuesto y tipo' },
-  { id: 'cruce', titulo: 'Conciliación', ayuda: 'Cruce por certificado, CUIT, importe y fecha' },
-];
-
 /**
  * La consulta automática: con los dos bots conectados, el de Xubio baja el
  * Libro Mayor del período, el de ARCA consulta Mis Retenciones (con los
@@ -116,7 +107,7 @@ const PASOS: { id: PasoAutomatico; titulo: string; ayuda: string }[] = [
 export class ConsultaArca {
   protected readonly conexiones = inject(ConexionesStore);
   protected readonly store = inject(ConciliacionStore);
-  private readonly lotes = inject(LotesStore);
+  private readonly router = inject(Router);
   private readonly sesion = inject(SesionService);
 
   /** El cliente elegido arriba en ContadorWeb: si viene, la consulta queda fija a esa CUIT. */
@@ -139,9 +130,15 @@ export class ConsultaArca {
     { id: 'ultimos-3', etiqueta: 'Últimos 3 meses' },
     { id: 'anio', etiqueta: 'Año en curso' },
   ];
-  protected readonly preset = signal<Preset>('mes-anterior');
-  protected readonly desde = signal(rangoDe('mes-anterior')[0]);
-  protected readonly hasta = signal(rangoDe('mes-anterior')[1]);
+  /** Al volver de un cruce cancelado o fallido, el formulario queda como se pidió. */
+  private readonly anterior = this.store.ultimaConsulta();
+  protected readonly preset = signal<Preset>(
+    !this.anterior
+      ? 'mes-anterior'
+      : (this.presets.find(({ id }) => rangoDe(id).join() === `${this.anterior!.desde},${this.anterior!.hasta}`)?.id ?? 'personalizado'),
+  );
+  protected readonly desde = signal(this.anterior?.desde ?? rangoDe('mes-anterior')[0]);
+  protected readonly hasta = signal(this.anterior?.hasta ?? rangoDe('mes-anterior')[1]);
   protected readonly resumenPeriodo = computed(() => {
     if (!this.desde() || !this.hasta()) return '';
     return `Del ${FORMATO_DIA.format(desdeIso(this.desde()))} al ${FORMATO_DIA.format(desdeIso(this.hasta()))}`;
@@ -166,7 +163,9 @@ export class ConsultaArca {
     computation: (ofrecidos, anterior) =>
       anterior
         ? anterior.value.filter((c) => ofrecidos.includes(c))
-        : SUGERIDOS.filter((c) => ofrecidos.includes(c)).slice(0, 1),
+        : this.anterior?.impuestos.some((c) => ofrecidos.includes(c))
+          ? this.anterior.impuestos.filter((c) => ofrecidos.includes(c)).slice(0, 1)
+          : SUGERIDOS.filter((c) => ofrecidos.includes(c)).slice(0, 1),
   });
 
   // --- Más opciones
@@ -181,11 +180,12 @@ export class ConsultaArca {
       const fijo = this.sesion.usuario()?.cuit || '';
       if (fijo) return cuits.includes(fijo) ? fijo : '';
       if (anterior && cuits.includes(anterior.value)) return anterior.value;
+      if (this.anterior && cuits.includes(this.anterior.cuit_retenido)) return this.anterior.cuit_retenido;
       const login = this.conexiones.arca()?.cuit ?? '';
       return [environment.cuitRetenidoPredeterminado, login].find((c) => cuits.includes(c)) ?? cuits[0] ?? '';
     },
   });
-  protected readonly cuitAgente = signal('');
+  protected readonly cuitAgente = signal(this.anterior?.cuit_agente ?? '');
 
   /** Por nombre, para encontrar la empresa; las que ARCA no nombró quedan al final. */
   protected readonly contribuyentes = computed(() => {
@@ -243,7 +243,14 @@ export class ConsultaArca {
 
   protected readonly tipo = linkedSignal<ImpuestoConsultado | null, TipoRetencion>({
     source: this.consultado,
-    computation: (actual) => actual?.predeterminado ?? 'RetencionPercepcion',
+    computation: (actual, previo) => {
+      // Al volver, el tipo que se había pedido (si es el mismo impuesto y ARCA lo admite).
+      const pedido = this.anterior;
+      if (!previo && pedido && actual && pedido.impuestos[0] === actual.codigo && actual.tipos.some((t) => t.id === pedido.tipo)) {
+        return pedido.tipo;
+      }
+      return actual?.predeterminado ?? 'RetencionPercepcion';
+    },
   });
 
   /**
@@ -260,16 +267,12 @@ export class ConsultaArca {
 
   protected readonly falta = signal<string | null>(null);
 
-  // --- Avance del flujo automático
-  protected readonly pasos = PASOS;
-  protected readonly enCurso = computed(
-    () => this.store.origen() === 'automatico' && !['inicial', 'cancelado'].includes(this.store.fase()),
-  );
-  /** Se tocó «Cancelar» en «Traer y conciliar»: el formulario vuelve para corregir y reintentar. */
-  protected readonly cancelado = computed(() => this.store.origen() === 'automatico' && this.store.fase() === 'cancelado');
-  /** La sesión de ARCA venció y el bot está entrando de nuevo con los mismos datos. */
-  protected readonly renovandoArca = computed(() => !!this.conexiones.arca()?.renovando);
-  protected readonly ocupado = computed(() => this.store.ocupado() || this.consultandoArca() || this.conexiones.enviando());
+  // --- Estado de «Traer y conciliar»: el avance y los errores se ven en
+  // Conciliación; esta pantalla queda igual mientras tanto.
+  /** Lo que sigue en esta pantalla: la consulta de «Solo consultar ARCA», no la conciliación. */
+  protected readonly consultaSuelta = computed(() => !this.store.ocupado() && this.store.origen() !== 'automatico');
+  /** Ocupado con algo de esta pantalla (no la conciliación, que se sigue en su sección). */
+  protected readonly ocupado = computed(() => !this.store.ocupado() && (this.consultandoArca() || this.conexiones.enviando()));
   protected readonly puedeTraerTodo = computed(
     () =>
       this.arcaConectado() &&
@@ -284,9 +287,6 @@ export class ConsultaArca {
   /** Se conecta solo una vez por visita a la pantalla (si la persona desconecta, no se insiste). */
   private conexionAutomatica = false;
 
-  /** Solo se va a los resultados si el cruce se pidió desde acá. */
-  private readonly esperandoResultado = signal(false);
-
   constructor() {
     // Como Planes de pago: al abrir la pantalla, si no hay nada conectado y el
     // servidor tiene las cuentas del estudio, se conecta solo.
@@ -298,13 +298,6 @@ export class ConsultaArca {
       const faltaArca = !!arca.cuenta_estudio && arca.estado === 'desconectado' && !arca.mensaje;
       const faltaXubio = !!xubio.sesion_contadorweb && xubio.estado === 'desconectado' && !xubio.mensaje;
       if (faltaArca || faltaXubio) untracked(() => this.conexiones.conectarEstudio());
-    });
-    effect(() => {
-      const taskId = this.store.taskId();
-      if (this.esperandoResultado() && this.store.fase() === 'completado' && taskId) {
-        this.esperandoResultado.set(false);
-        this.lotes.aVerificacion(taskId);
-      }
     });
   }
 
@@ -322,24 +315,23 @@ export class ConsultaArca {
     this.falta.set(null);
   }
 
-  protected estadoPaso(paso: PasoAutomatico): EstadoPaso {
-    const fase = this.store.fase();
-    if (fase === 'completado') return 'hecho';
-    const actual = PASOS.findIndex((p) => p.id === (this.store.paso() ?? 'arca'));
-    const indice = PASOS.findIndex((p) => p.id === paso);
-    if (indice < actual) return 'hecho';
-    if (indice > actual) return 'pendiente';
-    return fase === 'error' ? 'error' : 'actual';
+  /** Con una conciliación en marcha, los botones llevan a verla en vez de apagarse. */
+  private irAlCruceEnCurso(): boolean {
+    if (!this.store.ocupado()) return false;
+    this.router.navigate(['/conciliacion']);
+    return true;
   }
 
   protected traerYConciliar(): void {
+    if (this.irAlCruceEnCurso()) return;
     const consulta = this.armarConsulta();
     if (!consulta) return;
-    this.esperandoResultado.set(true);
     this.store.conciliarAutomatico(consulta);
+    this.router.navigate(['/conciliacion']);
   }
 
   protected soloArca(): void {
+    if (this.irAlCruceEnCurso()) return;
     const consulta = this.armarConsulta();
     if (consulta) this.conexiones.consultarArca(consulta);
   }

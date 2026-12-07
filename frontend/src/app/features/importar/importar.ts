@@ -5,12 +5,11 @@ import {
   WritableSignal,
   afterNextRender,
   computed,
-  effect,
   inject,
   signal,
 } from '@angular/core';
 import { ConciliacionStore } from '../../core/services/conciliacion.store';
-import { LotesStore } from '../../core/services/lotes.store';
+import { Router } from '@angular/router';
 import { ConexionesStore } from '../../core/services/conexiones.store';
 import { Ayuda } from '../../core/ui/ayuda.directive';
 import { ConsultaArca } from './consulta-arca';
@@ -35,7 +34,14 @@ interface ZonaCarga {
 export class Importar {
   protected readonly store = inject(ConciliacionStore);
   protected readonly conexiones = inject(ConexionesStore);
-  private readonly lotes = inject(LotesStore);
+  private readonly router = inject(Router);
+
+  /** Con los bots o subiendo los archivos: siempre arranca en automático. */
+  protected readonly modos: { id: 'automatico' | 'manual'; etiqueta: string; ayuda: string }[] = [
+    { id: 'automatico', etiqueta: 'Automático', ayuda: 'Los bots traen ARCA y el Libro Mayor de Xubio' },
+    { id: 'manual', etiqueta: 'Manual', ayuda: 'Subís los dos archivos a mano' },
+  ];
+  protected readonly modo = signal<'automatico' | 'manual'>('automatico');
 
   protected readonly zonas = computed<ZonaCarga[]>(() => [
     {
@@ -59,31 +65,30 @@ export class Importar {
   /** Zona de arrastre que tiene un archivo encima (para resaltarla). */
   protected readonly arrastrando = signal<TipoArchivo | null>(null);
 
-  /** Solo redirigimos si la conciliación se inició desde esta pantalla. */
-  private readonly esperandoResultado = signal(false);
-
   constructor() {
     const destroyRef = inject(DestroyRef);
     afterNextRender(() => this.conexiones.seguir(destroyRef));
+    // Un cruce manual que falló o se canceló vuelve con su pestaña abierta.
+    if (this.store.origen() === 'archivos') this.modo.set('manual');
+  }
 
-    // Al terminar el cruce, el lote se arma solo y se abre en Verificación.
-    effect(() => {
-      const taskId = this.store.taskId();
-      if (this.esperandoResultado() && this.store.fase() === 'completado' && taskId) {
-        this.esperandoResultado.set(false);
-        this.lotes.aVerificacion(taskId);
-      }
-    });
+  /** Con una conciliación en marcha, la pantalla no cambia: los botones llevan a verla. */
+  private irAlCruceEnCurso(): boolean {
+    if (!this.store.ocupado()) return false;
+    this.router.navigate(['/conciliacion']);
+    return true;
   }
 
   protected conciliar(): void {
-    this.esperandoResultado.set(true);
+    if (this.irAlCruceEnCurso()) return;
     this.store.conciliar();
+    this.router.navigate(['/conciliacion']);
   }
 
   protected conciliarDesdeConexiones(): void {
-    this.esperandoResultado.set(true);
+    if (this.irAlCruceEnCurso()) return;
     this.store.conciliarDesdeConexiones();
+    this.router.navigate(['/conciliacion']);
   }
 
   protected onArchivoSeleccionado(event: Event, tipo: TipoArchivo): void {

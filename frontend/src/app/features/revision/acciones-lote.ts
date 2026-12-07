@@ -3,7 +3,7 @@ import { DetalleLote } from '../../core/models/lote.models';
 import { LotesStore } from '../../core/services/lotes.store';
 import { Permisos } from './revision.util';
 
-type Confirmacion = 'confirmar' | 'anular' | 'eliminar';
+type Confirmacion = 'confirmar' | 'eliminar';
 
 /**
  * Pie fijo: sin circuito de aprobación. Mientras el lote está abierto se puede
@@ -30,21 +30,13 @@ type Confirmacion = 'confirmar' | 'anular' | 'eliminar';
             Vas a borrar <strong>{{ lote.empresa }}</strong> del todo: versiones, partidas, comprobantes y exportaciones. No se puede deshacer.
             En la auditoría queda solo que lo eliminaste.
           </p>
-        } @else {
-          <label class="block text-sm">
-            <span class="font-semibold">Por qué se anula</span>
-            <textarea rows="3" [value]="motivo()" (input)="motivo.set($any($event.target).value)"
-              class="mt-1 w-full rounded-lg border border-line bg-white px-3 py-2 outline-none focus:border-brand-400"
-              placeholder="Ej.: Se rehízo la conciliación con el Mayor corregido"></textarea>
-          </label>
-          <p class="text-xs text-muted">Al menos {{ minimo() }} caracteres.</p>
         }
         <div class="mt-2 flex justify-end gap-2">
           <button type="button" (click)="confirmar.set(null)" class="rounded-lg px-3 py-2 text-sm font-semibold text-muted hover:bg-white">Cancelar</button>
-          <button type="button" (click)="confirmarAccion()" [disabled]="store.ocupado() || (tipo === 'anular' && motivo().trim().length < minimo())"
+          <button type="button" (click)="confirmarAccion()" [disabled]="store.ocupado()"
             class="rounded-lg px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
             [class]="tipo === 'confirmar' ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-red-600 hover:bg-red-700'">
-            {{ tipo === 'confirmar' ? 'Sí, confirmar' : tipo === 'eliminar' ? 'Sí, eliminar' : 'Anular lote' }}
+            {{ tipo === 'confirmar' ? 'Sí, confirmar' : 'Sí, eliminar' }}
           </button>
         </div>
       </div>
@@ -53,11 +45,7 @@ type Confirmacion = 'confirmar' | 'anular' | 'eliminar';
     <div class="flex flex-wrap items-center justify-end gap-2">
       <p class="mr-auto min-w-[12rem] flex-1 text-sm" [class]="trabas().length || aMirar().length ? 'text-amber-800' : 'text-slate-600'">{{ leyenda() }}</p>
       @if (p.eliminar) {
-        <button type="button" (click)="confirmar.set('eliminar')" class="px-2 text-sm font-semibold text-red-700 hover:underline">Eliminar lote</button>
-      }
-      @if (p.anular) {
-        <button type="button" (click)="confirmar.set('anular')"
-          class="rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 transition-colors hover:bg-slate-100 hover:text-red-700">Anular</button>
+        <button type="button" (click)="confirmar.set('eliminar')" class="px-2 text-sm font-semibold text-red-700 hover:underline">Eliminar</button>
       }
       @if (p.confirmar) {
         @let bloqueado = trabas().length > 0;
@@ -94,8 +82,6 @@ export class AccionesLote {
 
   private readonly loteId = computed(() => this.detalle().lote.id);
   protected readonly confirmar = linkedSignal<string, Confirmacion | null>({ source: this.loteId, computation: () => null });
-  protected readonly motivo = linkedSignal({ source: this.loteId, computation: () => '' });
-  protected readonly minimo = computed(() => this.store.catalogo()?.motivo_minimo ?? 15);
 
   /** Se muestra a quien puede confirmar: a los demás no les cambia nada. */
   protected readonly aMirar = computed(() => (this.permisos().confirmar ? this.pendiente() : []));
@@ -116,9 +102,8 @@ export class AccionesLote {
   protected confirmarAccion(): void {
     const tipo = this.confirmar();
     const { id, version_vigente } = this.detalle().lote;
-    const fin = (ok: boolean) => ok && (this.confirmar.set(null), this.motivo.set(''));
+    const fin = (ok: boolean) => ok && this.confirmar.set(null);
     if (tipo === 'confirmar') this.store.confirmar(id, version_vigente).subscribe(fin);
-    if (tipo === 'anular') this.store.anular(id, this.motivo()).subscribe(fin);
     if (tipo === 'eliminar') this.store.eliminar(id).subscribe((ok) => ok && this.eliminado.emit());
   }
 }

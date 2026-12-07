@@ -58,17 +58,16 @@ const ORDEN: EstadoFila[] = ['falta_accion', 'falta_comprobante', 'en_revision',
     </div>
     }
     <!-- Ancho automático con mínimos por columna: los títulos no se pisan y los números no se cortan -->
-    <table class="w-full border-separate border-spacing-0 rounded-xl border border-line bg-white text-left text-[13px]" aria-label="Excepciones del lote">
-      <thead class="sticky top-13 z-10 text-slate-600 [&_th]:bg-slate-50">
-        <tr class="[&_th]:px-3.5 [&_th]:py-3 [&_th]:font-semibold [&_th]:whitespace-nowrap [&_th:first-child]:rounded-tl-xl [&_th:last-child]:rounded-tr-xl">
+    <table class="w-full border-separate border-spacing-0 rounded-xl border border-line bg-white text-left text-sm" aria-label="Excepciones del lote">
+      <thead class="z-10 text-[11px] tracking-wide text-slate-500 uppercase [&_th]:bg-slate-50">
+        <tr class="[&_th]:px-3 [&_th]:py-2.5 [&_th]:font-semibold [&_th]:whitespace-nowrap [&_th:first-child]:rounded-tl-xl [&_th:last-child]:rounded-tr-xl">
           <th scope="col" class="min-w-40">Agente / Proveedor</th>
-          <th scope="col" class="min-w-32">Comprobante</th>
-          <th scope="col" class="min-w-28 text-right" title="Importe registrado en el Libro Mayor">Monto Sistema</th>
-          <th scope="col" class="min-w-28 text-right" title="Importe informado por ARCA">Monto ARCA</th>
-          <th scope="col" class="min-w-28 text-right">Diferencia</th>
-          <th scope="col" class="min-w-36" title="Lo que detectó el clasificador; el color es la confianza">Motivo</th>
-          <!-- Si la pantalla es angosta la tabla se desplaza, pero las acciones quedan siempre a la vista -->
-          <th scope="col" class="sticky right-0 w-px text-right shadow-[-10px_0_10px_-10px_rgba(15,23,42,0.18)]"><span class="sr-only">Acciones</span></th>
+          <th scope="col" class="min-w-28">Comprobante</th>
+          <th scope="col" class="min-w-24 text-right" title="Importe registrado en el Libro Mayor">Monto Sistema</th>
+          <th scope="col" class="min-w-24 text-right" title="Importe informado por ARCA">Monto ARCA</th>
+          <th scope="col" class="min-w-24 text-right">Diferencia</th>
+          <th scope="col" class="min-w-28" title="Lo que detectó el clasificador; el color es la confianza">Motivo</th>
+          <th scope="col" class="w-px text-right"><span class="sr-only">Acciones</span></th>
         </tr>
       </thead>
       @for (f of filas(); track f.partida.clave) {

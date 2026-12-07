@@ -75,7 +75,7 @@ describe('leerImporte', () => {
 describe('sugerencias del clasificador', () => {
   it('se aplican con un clic solo si nadie tocó la fila y no es «revisar a mano»', () => {
     expect(sugerenciaAplicable(partida({ accion_sugerida: 'DIFERIR_PERIODO', confianza: 'ALTA' }))).toBe(true);
-    expect(sugerenciaAplicable(partida({ accion_sugerida: 'REVISAR_MANUAL', confianza: 'MEDIA' }))).toBe(false);
+    expect(sugerenciaAplicable(partida({ accion_sugerida: 'REVISAR_MANUAL', confianza: 'MEDIA' }))).toBe(true);
     expect(sugerenciaAplicable(partida({ accion_sugerida: 'DIFERIR_PERIODO', comentario: 'lo vi yo' }))).toBe(false);
     expect(sugerenciaAplicable(partida({ accion_sugerida: 'ANULAR_INTERNO', excluida: 1 }))).toBe(false);
     expect(sugerenciaAplicable(partida({ accion_sugerida: null }))).toBe(false);

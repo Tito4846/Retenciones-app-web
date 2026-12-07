@@ -562,3 +562,24 @@ def test_automatico_sigue_si_xubio_esta_en_la_misma_empresa(tmp_path, monkeypatc
     )
     assert estado["status"] == "completado", estado
     assert estado["resumen"]["total_conciliados"] == 2
+
+
+def test_automatico_corta_antes_de_arca_si_xubio_esta_en_otra_empresa(monkeypatch):
+    """El bot no cambia de empresa en Xubio: si la ventana está en otra, ni consulta ARCA."""
+    monkeypatch.setattr(type(conexiones.xubio), "conectado", property(lambda self: True))
+    monkeypatch.setattr(conexiones.xubio, "empresa_actual", lambda: "FISCALES SAN MARTIN S.A.")
+    consultas = []
+    monkeypatch.setattr(conexiones.arca, "formulario", lambda: consultas.append("arca") or {"impuestos": []})
+    monkeypatch.setattr(conexiones, "desde_pc", lambda: False)
+    with pytest.raises(conexiones.ErrorDeConexion, match="FISCALES SAN MARTIN S.A., no en PICCININI"):
+        conexiones.traer_automatico("30-71080988-3", date(2026, 10, 1), date(2026, 10, 31), ["217"],
+                                    empresa="PICCININI y ASOCIADOS S.A.")
+    assert consultas == []
+
+
+def test_empresa_de_xubio_con_otro_formato_del_nombre_sigue(monkeypatch):
+    monkeypatch.setattr(type(conexiones.xubio), "conectado", property(lambda self: True))
+    monkeypatch.setattr(conexiones.xubio, "empresa_actual", lambda: "Piccinini y Asociados SA")
+    conexiones._exigir_empresa_xubio("PICCININI y ASOCIADOS S.A.", "30-71080988-3")
+    monkeypatch.setattr(conexiones.xubio, "empresa_actual", lambda: None)  # la ventana no muestra el nombre
+    conexiones._exigir_empresa_xubio("PICCININI y ASOCIADOS S.A.", "30-71080988-3")

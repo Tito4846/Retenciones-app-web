@@ -52,7 +52,7 @@ FLAGS = {
 
 # Cómo justifica el analista una partida que no concilió sola.
 JUSTIFICACIONES = {
-    "aceptada": "Aceptada sin ajuste",
+    "aceptada": "Aceptada",
     "temporal": "Diferencia temporal (se registra en otro período)",
     "ajuste": "Ajuste manual",
     "error_carga": "Error en la carga original",
@@ -62,11 +62,11 @@ JUSTIFICACIONES_CON_RESPALDO = ("ajuste", "error_carga")
 # Y estos códigos también: son ajustes manuales o diferencias de importe.
 CODIGOS_CON_RESPALDO = ("D01", "P04")
 
-# Lo que la app resuelve sola («Resolver automáticamente»): pares sin diferencia de importe…
+# Lo que la app resuelve sola: pares sin diferencia de importe…
 AUTO_ACEPTABLES = {
-    "P01": "Coinciden importe y fecha con ARCA: se acepta como el mismo agente (resuelto automáticamente).",
-    "P03": "Mismo importe que ARCA con la fecha fuera de la tolerancia: se acepta (resuelto automáticamente).",
-    "P04": "Emparejada a mano, sin diferencia de importe: se acepta (resuelto automáticamente).",
+    "P01": "Coinciden importe y fecha con ARCA: se acepta como el mismo agente.",
+    "P03": "Mismo importe que ARCA con la fecha fuera de la tolerancia: se acepta.",
+    "P04": "Emparejada a mano, sin diferencia de importe: se acepta.",
 }
 # …y diferencias de importe menores (redondeo, TOLERANCIA_AUTO_CONCILIAR): no piden comprobante.
 REDONDEO_MAXIMO = Decimal(str(settings.TOLERANCIA_AUTO_CONCILIAR)).quantize(Decimal("0.01"))
@@ -76,6 +76,9 @@ CAMPOS_BLOQUEADOS = ("clave", "estado", "codigo", "criterio", "cuit", "razon_soc
                      "documento_erp", "fecha_fisco", "fecha_erp", "importe_fisco", "importe_erp", "diferencia")
 CAMPOS_EDITABLES = ("justificacion", "comentario")
 # Lo que se corrige en pantalla. Tampoco entra en hash_fila: las fuentes siguen intactas.
+# editado_rol = ROL_APP: la resolvió la app (al generar o con su sugerencia); si no, fue un arreglo manual.
+ROL_APP = "app"
+NOMBRE_APP = "La app"
 CAMPOS_EDICION = ("importe_ajustado", "excluida", "editado_por", "editado_rol", "editado_utc")
 
 

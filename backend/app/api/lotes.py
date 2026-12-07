@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from app.core.db import transaccion
 from app.core.usuarios import Usuario, usuario_actual
-from app.services import auditoria, lotes, tareas
+from app.services import auditoria, lotes, tareas, vista_archivo
 
 UsuarioActual = Annotated[Usuario, Depends(usuario_actual)]
 
@@ -150,6 +150,20 @@ def excel(usuario: UsuarioActual, lote_id: str, numero: int) -> FileResponse:
     return FileResponse(ruta, media_type=lotes.TIPO_XLSX, filename=nombre)
 
 
+def _vista(ruta, nombre: str) -> dict:
+    """El archivo como tabla (hojas y filas), para mirarlo sin descargarlo."""
+    try:
+        return {**vista_archivo.vista(ruta), "nombre": nombre}
+    except vista_archivo.SinVista as exc:
+        raise lotes.ErrorDeLote(415, "SIN_VISTA", str(exc).replace(ruta.name, nombre)) from exc
+
+
+@por_lote.get("/lotes/{lote_id}/versiones/{numero}/vista")
+def ver_version(usuario: UsuarioActual, lote_id: str, numero: int) -> dict:
+    ruta, nombre = lotes.archivo_version(usuario, lote_id, numero)
+    return _vista(ruta, nombre)
+
+
 @por_lote.get("/lotes/{lote_id}/versiones/{numero}/validacion")
 def validacion(_: UsuarioActual, lote_id: str, numero: int) -> dict:
     version = next((v for v in lotes.detalle(lote_id)["versiones"] if v["numero"] == numero), None)
@@ -181,6 +195,12 @@ async def subir_adjunto(usuario: UsuarioActual, lote_id: str, archivo: Annotated
 def bajar_adjunto(usuario: UsuarioActual, lote_id: str, adjunto_id: str) -> FileResponse:
     ruta, nombre, mime = lotes.archivo_adjunto(usuario, lote_id, adjunto_id)
     return FileResponse(ruta, media_type=mime, filename=nombre, content_disposition_type="attachment")
+
+
+@por_lote.get("/lotes/{lote_id}/adjuntos/{adjunto_id}/vista")
+def ver_adjunto(usuario: UsuarioActual, lote_id: str, adjunto_id: str) -> dict:
+    ruta, nombre, _ = lotes.archivo_adjunto(usuario, lote_id, adjunto_id)
+    return _vista(ruta, nombre)
 
 
 @por_lote.delete("/lotes/{lote_id}/adjuntos/{adjunto_id}")

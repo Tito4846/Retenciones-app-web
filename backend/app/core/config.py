@@ -19,6 +19,9 @@ class Settings(BaseSettings):
     # Diferencia de importe (en pesos) de un par del mismo agente que el
     # clasificador acepta solo, tomando el importe de ARCA (AUTO_CONCILIAR).
     TOLERANCIA_AUTO_CONCILIAR: float = 5.00
+    # Al generar el lote, la app completa sola la razón de cada excepción que
+    # sabe resolver; a mano queda solo lo que no (revisión obligatoria).
+    RESOLVER_AL_GENERAR: bool = True
 
     # Membrete del papel de trabajo.
     EMPRESA: str = ""

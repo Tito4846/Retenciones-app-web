@@ -127,9 +127,24 @@ def test_cambios_de_cada_accion():
     assert (asiento["justificacion"], asiento["importe_ajustado"]) == ("ajuste", "100.00")
     dup = _mayor("b", "100.00", orden=2)
     anular = C.cambios(dup, C.clasificar([_mayor("x", "100.00"), dup])["b"])
-    assert anular["excluida"] == 1 and anular["comentario"]
+    assert anular["excluida"] == 1 and anular["comentario"] and anular["justificacion"] == "error_carga"
+    # Aunque pida revisión, la app da una solución con los datos: el importe de ARCA.
     revisar = _p("c", "D01", importe_fisco="100.00", importe_erp="50.00")
-    assert C.cambios(revisar, C.clasificar([revisar])["c"]) is None
+    solucion = C.cambios(revisar, C.clasificar([revisar])["c"])
+    assert (solucion["justificacion"], solucion["importe_ajustado"]) == ("ajuste", "100.00")
+    # Un par sin diferencia también queda con el importe a la vista.
+    par = _p("d", "P03", importe_fisco="80.00", importe_erp="80.00")
+    aceptado = C.cambios(par, C.clasificar([par])["d"])
+    assert (aceptado["justificacion"], aceptado["importe_ajustado"]) == ("aceptada", "80.00")
+
+
+def test_dos_faltantes_del_mismo_agente_dejan_el_mayor_como_dice_arca():
+    falta_mayor = _arca("a", "100.00")
+    sobra_mayor = _mayor("b", "95.00")
+    diagnosticos = C.clasificar([falta_mayor, sobra_mayor])
+    a, b = C.cambios(falta_mayor, diagnosticos["a"]), C.cambios(sobra_mayor, diagnosticos["b"])
+    assert (a["importe_ajustado"], b["importe_ajustado"]) == ("100.00", "0.00")
+    assert a["justificacion"] == b["justificacion"] == "error_carga"
 
 
 def test_periodos_vecinos():
@@ -154,19 +169,24 @@ def test_el_lote_trae_el_diagnostico_y_se_aplica_por_fila(ruta_arca, ruta_mayor)
     assert r.status_code == 200, r.text
     hecha = next(p for p in r.json()["partidas"] if p["clave"] == falta["clave"])
     assert (hecha["justificacion"], hecha["importe_ajustado"]) == ("ajuste", falta["importe_fisco"])
-    assert "sugerencia aplicada" in hecha["comentario"]
+    # La razón sola, sin «resuelto automáticamente»: quién la resolvió lo dice editado_rol.
+    assert hecha["comentario"].startswith("Falta en el Mayor: ") and hecha["editado_rol"] == "app"
     eventos = cliente.get(f"{base}/auditoria", headers=ANA).json()
     assert "GENERAR_ASIENTO" in str(eventos)  # queda en la auditoría qué sugerencia se aplicó
 
 
-def test_aplicar_sugerencia_de_revision_manual_se_rechaza(ruta_arca, ruta_mayor, monkeypatch):
+def test_aplicar_sugerencia_de_revision_manual_toma_lo_de_arca(ruta_arca, ruta_mayor, monkeypatch):
     lote = _lote(ruta_arca, ruta_mayor)
-    clave = next(p for p in lote["partidas"] if p["estado"] != P.CONCILIADO)["clave"]
+    partida = next(p for p in lote["partidas"] if p["estado"] != P.CONCILIADO and p["codigo"] != "N02")
+    clave = partida["clave"]
     manual = {"motivo_detectado": "x", "accion_sugerida": "REVISAR_MANUAL", "confianza": "MEDIA",
               "detalle_diagnostico": "x", "referencia": None}
     monkeypatch.setattr(lotes.C, "clasificar", lambda partidas, vecinas=(): {clave: manual})
     r = cliente.post(f"/api/lotes/{lote['lote']['id']}/partidas/{clave}/aplicar-sugerencia", json={"version": 1}, headers=ANA)
-    assert r.status_code == 422 and "SIN_SUGERENCIA" in r.text
+    assert r.status_code == 200
+    resuelta = next(p for p in r.json()["partidas"] if p["clave"] == clave)
+    assert resuelta["justificacion"] and resuelta["importe_ajustado"] == partida["importe_fisco"]
+    assert resuelta["editado_rol"] == "app"
 
 
 def test_las_vecinas_son_las_faltantes_del_lote_de_al_lado(ruta_arca, ruta_mayor):
@@ -226,3 +246,21 @@ def test_justificar_un_lado_no_cambia_el_diagnostico_del_otro():
     mayor = _mayor("a", "100.00", impuesto="IVA", justificacion="error_carga", comentario="ok")
     d = _diag([mayor, _arca("b", "100.40", "2026-10-20", impuesto="Ganancias")])
     assert d["b"]["accion_sugerida"] == "RECLASIFICAR_IMPUESTO"
+
+
+def test_al_generar_la_app_resuelve_todas_las_excepciones(ruta_arca, ruta_mayor, monkeypatch):
+    monkeypatch.setattr(C.settings, "RESOLVER_AL_GENERAR", True)
+    lote = _lote(ruta_arca, ruta_mayor)
+    excepciones = [p for p in lote["partidas"] if p["estado"] != P.CONCILIADO]
+    resueltas = [p for p in excepciones if p["editado_rol"] == "app"]
+    # Todas: razón, importe ajustado y comentario, con lo que dicen los datos.
+    assert resueltas == excepciones
+    assert all(p["justificacion"] and p["importe_ajustado"] is not None for p in resueltas)
+    assert all(p["comentario"] and "automáticamente" not in p["comentario"] for p in resueltas)
+    assert all(p["faltas"] == [] for p in resueltas)
+    # Lo completado se puede editar: pasa a ser un arreglo manual.
+    p = resueltas[0]
+    r = cliente.patch(f"/api/lotes/{lote['lote']['id']}/partidas/{p['clave']}",
+                      json={"version": 1, "comentario": "Lo revisé con el cliente"}, headers=ANA)
+    editada = next(x for x in r.json()["partidas"] if x["clave"] == p["clave"])
+    assert editada["comentario"] == "Lo revisé con el cliente" and editada["editado_rol"] != "app"

@@ -38,6 +38,14 @@ export class ConciliacionStore {
   readonly paso = signal<PasoAutomatico | null>(null);
   readonly detallePaso = signal<string | null>(null);
 
+  /**
+   * El cruce se pidió desde Importar: al terminar, la pantalla de Conciliación
+   * arma el lote y lo abre en Verificación.
+   */
+  readonly abrirAlTerminar = signal(false);
+  /** Lo último que se pidió con «Traer y conciliar»: el formulario vuelve con eso al reintentar. */
+  readonly ultimaConsulta = signal<ConsultaArca | null>(null);
+
   /** task_id del backend: con él se pide el Excel de la conciliación. */
   readonly taskId = signal<string | null>(null);
   readonly exportando = signal(false);
@@ -83,6 +91,7 @@ export class ConciliacionStore {
   /** Los bots traen el Libro Mayor y las retenciones del período, y se cruzan. */
   conciliarAutomatico(consulta: ConsultaArca): void {
     if (this.ocupado()) return;
+    this.ultimaConsulta.set(consulta);
     this.ejecutar(this.conciliacionService.conciliarAutomatico(consulta), 'automatico');
   }
 
@@ -93,6 +102,7 @@ export class ConciliacionStore {
     this.ejecucion?.unsubscribe();
     this.reiniciarResultado();
     this.origen.set(origen);
+    this.abrirAlTerminar.set(true);
     this.ejecucion = estados.subscribe((estado) => this.aplicarEstado(estado));
   }
 
@@ -107,6 +117,7 @@ export class ConciliacionStore {
     // Si el aviso no llega (la tarea ya terminó o venció), igual se descarta.
     if (taskId) this.conciliacionService.cancelar(taskId).subscribe({ error: () => undefined });
     this.fase.set('cancelado');
+    this.abrirAlTerminar.set(false);
     this.paso.set(null);
     this.detallePaso.set(null);
   }
@@ -224,6 +235,7 @@ export class ConciliacionStore {
   private reiniciarResultado(): void {
     this.progreso.set(0);
     this.origen.set(null);
+    this.abrirAlTerminar.set(false);
     this.paso.set(null);
     this.detallePaso.set(null);
     this.error.set(null);

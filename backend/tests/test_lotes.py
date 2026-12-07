@@ -22,6 +22,8 @@ ADMIN = {"X-Usuario-Id": "root", "X-Usuario-Nombre": "Admin", "X-Usuario-Nivel":
 @pytest.fixture(autouse=True)
 def datos_temporales(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "DIRECTORIO_DATOS", tmp_path / "datos")
+    # Estas pruebas parten del lote en blanco; lo que completa la app al generar se prueba en test_clasificador.
+    monkeypatch.setattr(settings, "RESOLVER_AL_GENERAR", False)
 
 
 def _lote(ruta_arca, ruta_mayor, quien=ANA) -> dict:
@@ -67,9 +69,9 @@ def test_partidas_con_estado_y_excel_con_hojas_del_lote(ruta_arca, ruta_mayor):
     # El cuadre al centavo contra las fuentes da.
     assert lote["versiones"][0]["validacion"]["valida"]
     assert not [e for e in lote["compuertas"]["enviar"] if e["codigo"].startswith("CUADRE")]
-    # Sin justificar no frena nada: queda para quien aprueba.
-    assert lote["compuertas"]["enviar"] == []
-    assert {e["codigo"] for e in lote["pendientes"]} == {"SIN_JUSTIFICACION", "SIN_COMENTARIO", "SIN_RESPALDO", "DIFERENCIA_NETA"}
+    # Lo que la app no resolvió tiene revisión obligatoria: frena hasta que alguien escriba la razón.
+    assert [e["codigo"] for e in lote["compuertas"]["enviar"]] == ["REVISION_PENDIENTE"]
+    assert {e["codigo"] for e in lote["pendientes"]} == {"SIN_RESPALDO", "DIFERENCIA_NETA"}
 
     excel = cliente.get(f"/api/lotes/{lote['lote']['id']}/versiones/1/excel", headers=ANA)
     libro = openpyxl.load_workbook(io.BytesIO(excel.content))
@@ -748,18 +750,18 @@ def test_si_solo_cambian_las_marcas_el_lote_suma_version(ruta_arca, ruta_mayor):
     assert all("FUERA_PER" in p["flags"] for p in segundo["partidas"])
 
 
-def test_sin_completar_nada_se_envia_se_aprueba_y_queda_constancia(ruta_arca, ruta_mayor):
+def test_sin_revisar_no_se_envia_y_revisado_se_aprueba(ruta_arca, ruta_mayor):
     lote = _lote(ruta_arca, ruta_mayor)
     base = f"/api/lotes/{lote['lote']['id']}"
-    assert lote["totales"]["neta"] != "0.00" and lote["pendientes"]
+    r = cliente.post(base + "/enviar", data={"version": 1}, headers=ANA)
+    assert r.status_code == 409 and "REVISION_PENDIENTE" in r.text
+    _justificar_todo(lote)
     r = cliente.post(base + "/enviar", data={"version": 1}, headers=ANA)
     assert r.status_code == 200, r.text
     assert cliente.post(base + "/tomar", headers=LUIS).status_code == 200
     r = cliente.post(base + "/aprobar", data={"version": 1}, headers=LUIS)
     assert r.status_code == 200, r.text
     assert r.json()["lote"]["estado"] == "aprobado" and r.json()["pendientes"] == []
-    aprobado = next(e for e in cliente.get(f"{base}/auditoria", headers=LUIS).json()["eventos"] if e["action_type"] == "aprobado")
-    assert any("diferencia neta" in m for m in aprobado["detalle"]["pendientes"])
     # Lo aprobado se exporta igual.
     assert cliente.post(f"{base}/exportaciones", json={"tipo": "ddjj_txt"}, headers=ANA).status_code == 201
 
@@ -772,12 +774,9 @@ def test_la_bandeja_dice_quien_subio_y_que_falta(ruta_arca, ruta_mayor):
     libro["CONCILIACION"]["P2"] = "Diferencia temporal (se registra en otro período)"
     libro["CONCILIACION"]["Q2"] = "Se registra en noviembre"
     assert _subir_version(lote_id, libro, 1).status_code == 201
-    base = f"/api/lotes/{lote_id}"
-    assert cliente.post(base + "/enviar", data={"version": 2}, files=[_pdf()], headers=ANA).status_code == 200
-    fila = next(x for x in cliente.get("/api/lotes", headers=LUIS).json()["lotes"] if x["id"] == lote_id)
+    fila = next(x for x in cliente.get("/api/lotes", headers=ANA).json()["lotes"] if x["id"] == lote_id)
     assert (fila["autor_version"], fila["origen_version"], fila["version_correccion"]) == ("Ana", "subido", 0)
-    assert fila["sin_completar"] == excepciones - 1 and fila["comprobantes"] == 1
-    assert fila["ultimo_envio"] and fila["version_utc"]
+    assert fila["sin_completar"] == excepciones - 1 and fila["version_utc"]
 
 
 def _triggers() -> set[str]:
@@ -811,10 +810,10 @@ def test_eliminar_un_lote_cerrado_lo_borra_y_deja_constancia(ruta_arca, ruta_may
     assert cliente.get("/api/auditoria/verificar", headers=ADMIN).json()["ok"]
 
 
-def test_solo_se_eliminan_los_cerrados(ruta_arca, ruta_mayor):
+def test_un_lote_sin_confirmar_lo_borra_quien_prepara_sin_motivo(ruta_arca, ruta_mayor):
     lote, base = _en_revision(ruta_arca, ruta_mayor)
-    assert cliente.delete(base, headers=LUIS).status_code == 409
-    assert cliente.get(base, headers=LUIS).status_code == 200
+    assert cliente.delete(base, headers=ANA).status_code == 204
+    assert cliente.get(base, headers=LUIS).status_code == 404
 
 
 def test_un_lote_anulado_tambien_se_elimina(ruta_arca, ruta_mayor):
@@ -880,9 +879,9 @@ def test_un_empleado_solo_ve_y_toca_sus_lotes(ruta_arca, ruta_mayor):
 
 
 def test_confirmar_cierra_el_lote_en_un_paso_sin_revisor(ruta_arca, ruta_mayor):
-    lote = _lote(ruta_arca, ruta_mayor)
+    lote = _justificar_todo(_lote(ruta_arca, ruta_mayor))
     base = f"/api/lotes/{lote['lote']['id']}"
-    # Quien lo preparó lo confirma directo, aunque queden cosas sin resolver (se avisan en pantalla).
+    # Quien lo preparó lo confirma directo, una vez revisado lo que la app no resolvió.
     r = cliente.post(base + "/confirmar", json={"version": 1}, headers=ANA)
     assert r.status_code == 200, r.text
     lote = r.json()
@@ -916,7 +915,8 @@ def test_resolver_automatico_solo_lo_seguro(ruta_arca, ruta_mayor, monkeypatch):
     monkeypatch.setattr(lotes.C, "_FLAGS_DUDOSOS", {"DUP", "FUERA_PER"})
     lote = cliente.post(base + "/resolver-automatico", json={"version": 1}, headers=ANA).json()
     banco = next(p for p in lote["partidas"] if p["codigo"] == "P03")
-    assert banco["justificacion"] == "aceptada" and "automáticamente" in banco["comentario"] and banco["faltas"] == []
+    assert banco["justificacion"] == "aceptada" and banco["editado_rol"] == "app" and banco["faltas"] == []
+    assert "automáticamente" not in banco["comentario"]
     # Lo que falta de un lado queda para la persona.
     for p in lote["partidas"]:
         if p["codigo"] in ("N01", "N02"):
@@ -946,3 +946,20 @@ def test_resolucion_automatica_reglas():
     assert lotes._resolucion_automatica({**base, "codigo": "D01", "importe_erp": "94.99"}) is None
     # Faltantes: nunca.
     assert lotes._resolucion_automatica({**base, "codigo": "N01", "importe_erp": None}) is None
+
+
+def test_vista_previa_del_excel_y_de_un_adjunto_que_no_se_puede_ver(ruta_arca, ruta_mayor):
+    lote = _lote(ruta_arca, ruta_mayor)
+    base = f"/api/lotes/{lote['lote']['id']}"
+    v = cliente.get(base + "/versiones/1/vista", headers=ANA)
+    assert v.status_code == 200, v.text
+    datos = v.json()
+    assert datos["nombre"] == lote["versiones"][0]["nombre_archivo"]
+    assert [h["nombre"] for h in datos["hojas"]][:4] == ["RESUMEN", "CONCILIACION", "ARCA", "LIBRO MAYOR"]
+    assert any("Conciliaron solas" in c for f in datos["hojas"][0]["filas"] for c in f)
+    r = cliente.post(base + "/adjuntos", files={"archivo": ("comprobante.pdf", b"%PDF-1.4 x", "application/pdf")}, headers=ANA)
+    assert r.status_code == 201, r.text
+    adjunto = r.json()["adjuntos"][-1]
+    sin = cliente.get(f"{base}/adjuntos/{adjunto['id']}/vista", headers=ANA)
+    assert sin.status_code == 415
+    assert "comprobante.pdf" in sin.text

@@ -221,15 +221,6 @@ def pesos(importe: str | None) -> str:
     return "$ " + f"{numero:,.2f}".replace(",", "_").replace(".", ",").replace("_", ".")
 
 
-def _faltas_partidas(partidas: list[dict]) -> list[dict]:
-    errores = []
-    for p in partidas:
-        for codigo, mensaje in V.requisitos(p):
-            errores.append({"codigo": codigo, "mensaje": f"{mensaje}: {p['razon_social'] or p['cuit'] or p['documento_erp']} "
-                            f"({p['estado']}, {pesos(p['importe_fisco'] or p['importe_erp'])}).", "clave": p["clave"]})
-    return errores
-
-
 def compuertas(c: sqlite3.Connection, lote: dict) -> list[dict]:
     """Lo que impide operar el lote (vacío = se puede enviar o aprobar). Lo demás lo evalúa quien lo aprueba: ver `pendientes`."""
     if lote["version_vigente"] == 0:
@@ -242,6 +233,11 @@ def compuertas(c: sqlite3.Connection, lote: dict) -> list[dict]:
         errores.append({"codigo": "VERSION_INVALIDA", "mensaje": f"La versión v{version['numero']} no pasó la validación."})
     if not partidas:
         errores.append({"codigo": "SIN_PARTIDAS", "mensaje": "La versión no tiene partidas: regenerala desde una conciliación."})
+    sin_revisar = sum(1 for p in partidas if V.requisitos(p))
+    if sin_revisar:
+        errores.append({"codigo": "REVISION_PENDIENTE", "mensaje": (
+            f"{'Queda 1 excepción' if sin_revisar == 1 else f'Quedan {sin_revisar} excepciones'} que la app no pudo resolver: "
+            "revisalas y escribí la razón.")})
     return errores + V.cuadre(partidas, version["total_libro_erp"], version["total_fisco"])
 
 
@@ -250,8 +246,9 @@ def pendientes(c: sqlite3.Connection, lote: dict, evidencia_nueva: int = 0) -> l
     if lote["version_vigente"] == 0:
         return []
     partidas = _partidas(c, _version_vigente(c, lote)["id"])
-    avisos = _faltas_partidas(partidas)
-    excepciones = any(p["estado"] != P.CONCILIADO and not p["excluida"] for p in partidas)
+    avisos = []  # las excepciones sin revisar ya traban la confirmación (compuertas)
+    # Lo que resolvió la app trae su razón; el respaldo se pide para los arreglos manuales.
+    excepciones = any(p["estado"] != P.CONCILIADO and not p["excluida"] and p["editado_rol"] != P.ROL_APP for p in partidas)
     if excepciones and not evidencia_nueva and not _adjuntos(c, lote["id"]):
         avisos.append({"codigo": "SIN_RESPALDO", "mensaje": "sin comprobantes adjuntos"})
     neta = P.totales_netos(partidas)["neta"]
@@ -348,6 +345,7 @@ def crear(usuario: Usuario, tarea, empresa: str, cuit_empresa: str, periodo: str
             "creado_utc": ahora, "actualizado_utc": ahora,
         }
         c.execute(f"INSERT INTO lote ({', '.join(lote)}) VALUES ({', '.join('?' * len(lote))})", list(lote.values()))
+        resueltas = _prellenar(c, lote, partidas)
         contenido = excel_lote.generar(base, partidas, _meta(lote, 1))
         version = _insertar_version(c, lote, 1, "generado", contenido, usuario, partidas, totales,
                                     _validacion_generada(partidas, totales))
@@ -355,6 +353,8 @@ def crear(usuario: Usuario, tarea, empresa: str, cuit_empresa: str, periodo: str
                             empresa=empresa, periodo=lote["periodo"], comentario=comentario.strip(), rectifica_a=rectifica_a)
         auditoria.registrar(c, usuario, "version_generada", lote["id"], version["id"], numero=1, sha256=version["sha256"],
                             total_libro_erp=totales[0], total_fisco=totales[1])
+        if resueltas:
+            auditoria.registrar(c, usuario, "resuelto_al_generar", lote["id"], version["id"], partidas=resueltas)
         return _detalle(c, lote["id"])
 
 
@@ -417,11 +417,14 @@ def regenerar(usuario: Usuario, lote_id: str, tarea, version_base: int) -> dict:
                 f"Los totales de las fuentes cambiaron respecto de v{anterior['numero']}: "
                 f"ERP {anterior['total_libro_erp']} → {totales[0]}, Fisco {anterior['total_fisco']} → {totales[1]}.")})
         numero = anterior["numero"] + 1
+        resueltas = _prellenar(c, lote, partidas)
         contenido = excel_lote.generar(base, partidas, _meta(lote, numero))
         version = _insertar_version(c, lote, numero, "generado", contenido, usuario, partidas, totales,
                                     _validacion_generada(partidas, totales, avisos))
         auditoria.registrar(c, usuario, "version_generada", lote_id, version["id"], numero=numero, sha256=version["sha256"],
                             total_libro_erp=totales[0], total_fisco=totales[1])
+        if resueltas:
+            auditoria.registrar(c, usuario, "resuelto_al_generar", lote_id, version["id"], partidas=resueltas)
         return _detalle(c, lote_id)
 
 
@@ -513,7 +516,7 @@ def actualizar_partida(usuario: Usuario, lote_id: str, clave: str, version: int,
 
 
 def _aplicar_cambios(c: sqlite3.Connection, usuario: Usuario, lote: dict, cambios: dict[str, dict],
-                     **auditoria_extra) -> str | None:
+                     rol: str | None = None, **auditoria_extra) -> str | None:
     """
     Aplica {clave: cambios} a la versión vigente, todo junto. Sobre una versión
     sellada los cambios van a una versión nueva (una sola). Devuelve el archivo
@@ -537,7 +540,7 @@ def _aplicar_cambios(c: sqlite3.Connection, usuario: Usuario, lote: dict, cambio
         if despues["excluida"] and not despues["comentario"]:
             raise ErrorDeLote(422, "MOTIVO", "Para quitar una partida contá el motivo.")
         partida.update(despues, editado_por=usuario.nombre, editado_utc=ahora_utc(),
-                       editado_rol="supervisor" if usuario.tiene("supervisor") else "empleado")
+                       editado_rol=rol or ("supervisor" if usuario.tiene("supervisor") else "empleado"))
         tocadas.append((clave, antes, despues))
     if not tocadas:
         return None
@@ -616,6 +619,26 @@ def _cambios_de_alta_confianza(p: dict, d: dict | None) -> dict | None:
     return _resolucion_automatica(p)
 
 
+def _prellenar(c: sqlite3.Connection, lote: dict, partidas: list[dict]) -> int:
+    """
+    Al generar una versión: la razón de cada excepción que la app sabe resolver
+    queda completa (se puede editar). Lo que no, queda para revisión a mano.
+    Devuelve cuántas resolvió.
+    """
+    if not settings.RESOLVER_AL_GENERAR:
+        return 0
+    diagnosticos = C.clasificar(partidas, _vecinas(c, lote))
+    ahora, resueltas = ahora_utc(), 0
+    for p in partidas:
+        d = diagnosticos.get(p["clave"])
+        cambios = C.cambios(p, d) if d and C._abierta(p) else None
+        if cambios:
+            p.update(cambios, editado_por=P.NOMBRE_APP, editado_rol=P.ROL_APP, editado_utc=ahora)
+            p["excluida"] = int(p.get("excluida") or 0)
+            resueltas += 1
+    return resueltas
+
+
 def aplicar_sugerencia(usuario: Usuario, lote_id: str, clave: str, version: int) -> dict:
     """Ejecuta la acción sugerida para una partida (lo que dice el botón de la fila)."""
     with transaccion() as c:
@@ -630,7 +653,7 @@ def aplicar_sugerencia(usuario: Usuario, lote_id: str, clave: str, version: int)
         cambios = C.cambios(partida, d) if d else None
         if not cambios:
             raise ErrorDeLote(422, "SIN_SUGERENCIA", "Esta partida no tiene una acción automática: revisala a mano.")
-        reemplazado = _aplicar_cambios(c, usuario, lote, {clave: cambios}, sugerencia=d["accion_sugerida"],
+        reemplazado = _aplicar_cambios(c, usuario, lote, {clave: cambios}, rol=P.ROL_APP, sugerencia=d["accion_sugerida"],
                                        confianza=d["confianza"])
         detalle = _detalle(c, lote_id)
     if reemplazado:
@@ -651,7 +674,7 @@ def resolver_automatico(usuario: Usuario, lote_id: str, version: int) -> dict:
         partidas = _partidas(c, _version_vigente(c, lote)["id"])
         diagnosticos = _diagnosticar(c, lote, partidas)
         cambios = {p["clave"]: r for p in partidas if (r := _cambios_de_alta_confianza(p, diagnosticos.get(p["clave"])))}
-        reemplazado = _aplicar_cambios(c, usuario, lote, cambios, automatico=True)
+        reemplazado = _aplicar_cambios(c, usuario, lote, cambios, rol=P.ROL_APP, automatico=True)
         if cambios:
             auditoria.registrar(c, usuario, "resuelto_automatico", lote_id, None, partidas=len(cambios))
         detalle = _detalle(c, lote_id)
@@ -969,16 +992,20 @@ _TABLAS_DEL_LOTE = ("notificacion", "observacion", "control_revision", "decision
 
 def eliminar(usuario: Usuario, lote_id: str) -> None:
     """
-    Borra del todo un lote cerrado, para poder probar de cero. Los triggers que lo
-    impiden se sacan y se vuelven a crear en la misma transacción: si algo falla,
-    vuelven solos y el lote queda como estaba. En la auditoría queda quién lo borró.
+    Borra del todo un lote. Sin confirmar, lo borra quien prepara (reemplaza a
+    «Anular»: sin motivo); uno cerrado, solo un supervisor y si el servidor lo
+    permite. Los triggers que lo impiden se sacan y se vuelven a crear en la
+    misma transacción: si algo falla, vuelven solos y el lote queda como estaba.
+    En la auditoría queda quién lo borró.
     """
-    _exigir_rol(usuario, "supervisor")
-    if not settings.PERMITIR_ELIMINAR_CERRADOS:
-        raise _prohibido("Eliminar lotes está desactivado en este servidor.", "ELIMINAR_DESACTIVADO")
     with transaccion() as c:
         lote = _lote(c, lote_id)
-        _exigir_estado(lote, "aprobado", "anulado")
+        if lote["estado"] in ABIERTOS:
+            _exigir_maker(usuario)
+        else:
+            _exigir_rol(usuario, "supervisor")
+            if not settings.PERMITIR_ELIMINAR_CERRADOS:
+                raise _prohibido("Eliminar lotes está desactivado en este servidor.", "ELIMINAR_DESACTIVADO")
         if c.execute("SELECT 1 FROM lote WHERE rectifica_a = ?", (lote_id,)).fetchone():
             raise _conflicto("Este lote tiene un rectificativo: eliminá primero ese.", "RECTIFICADO")
         tablas = (*_TABLAS_DEL_LOTE, "lote")
