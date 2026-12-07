@@ -1,6 +1,6 @@
 import { Component, computed, inject, input, linkedSignal, output } from '@angular/core';
 import { DetalleLote } from '../../core/models/lote.models';
-import { LotesStore, ResolucionAutomatica } from '../../core/services/lotes.store';
+import { LotesStore } from '../../core/services/lotes.store';
 import { Permisos } from './revision.util';
 
 type Confirmacion = 'confirmar' | 'anular' | 'eliminar';

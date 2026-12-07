@@ -74,8 +74,6 @@ export class RevisionPantalla {
 
   /** Lo único que frena «Confirmar»: lo que traba el servidor (versión inválida, no cuadra con las fuentes). */
   protected readonly trabasConfirmar = computed(() => (this.d()?.compuertas.aprobar ?? []).map((e) => e.mensaje));
-  /** Cuántas excepciones siguen sin completar: si hay, se ofrece «Resolver automáticamente». */
-  protected readonly sinCompletar = computed(() => this.pendientes());
 
   /** Sin el lote borrado en la dirección: al recargar intentaría abrirlo. */
   protected alEliminar(): void {

@@ -20,7 +20,12 @@ prioridad, y la primera que aplica da el diagnóstico:
    con el comprobante o la fecha cerca): hasta TOLERANCIA_AUTO_CONCILIAR
    AUTO_CONCILIAR (ALTA); más, REVISAR_MANUAL (MEDIA).
 4. Sin par por CUIT, pero del otro lado hay una fila abierta con el mismo
-   importe y la misma fecha con otra CUIT -> REVISAR_MANUAL, MEDIA.
+   importe y la misma fecha con otra CUIT -> REVISAR_MANUAL, MEDIA. Los pares
+   que el cruce armó solo por importe y fecha (P01) son este caso ya
+   emparejado: se aceptan con un clic, pero con confianza MEDIA.
+
+Sin CUIT en el asiento (Xubio casi nunca la trae) el agente es el mismo si la
+razón social se parece, con el criterio del cruce.
 
 El diagnóstico se calcula al pedir el lote (no se guarda): así acompaña las
 correcciones y los lotes de los períodos vecinos sin migrar nada.
@@ -35,6 +40,7 @@ from pydantic import BaseModel
 
 from app.core.config import settings
 from app.services import partidas as P
+from app.services.conciliador import SIMILITUD_RAZON_SOCIAL, _similitud
 from app.services.normalizacion import normalizar_comprobante
 from app.services.tools import parse_fecha
 
@@ -47,6 +53,8 @@ CONFIANZAS: tuple[str, ...] = Confianza.__args__
 DUPLICADO_IMPORTE = Decimal("0.05")
 DUPLICADO_DIAS = 2
 ADYACENTE_IMPORTE = Decimal("1.00")
+# Regla 3 sin el comprobante (solo la fecha cerca): importes que pueden ser la misma retención.
+DIFERENCIA_RELATIVA = Decimal("0.10")
 # Los pares ya emparejados que no se aceptan solos.
 _FLAGS_DUDOSOS = {"DUP", "CUIT_INV", "FUERA_PER"}
 
@@ -70,6 +78,17 @@ def tolerancia_auto_conciliar() -> Decimal:
 
 def _cuit(p: dict) -> str:
     return "".join(c for c in str(p.get("cuit") or "") if c.isdigit())
+
+
+def mismo_agente(p: dict, q: dict) -> bool:
+    """
+    Misma CUIT; si a un lado le falta (los asientos de Xubio casi nunca la
+    traen), razón social parecida, con el mismo criterio que el cruce.
+    """
+    a, b = _cuit(p), _cuit(q)
+    if a and b:
+        return a == b
+    return _similitud(p.get("razon_social") or "", q.get("razon_social") or "") >= SIMILITUD_RAZON_SOCIAL
 
 
 def _imp(valor) -> Decimal | None:
@@ -154,7 +173,8 @@ def _par(p: dict) -> dict:
                      "Coinciden importe y fecha, pero la CUIT del asiento no es la que informa ARCA: "
                      "puede ser otra empresa del mismo grupo o un error de carga.")
     if p["codigo"] == "D01":
-        if resolucion_segura(p):
+        # Sobre los datos de origen, no sobre lo que se corrigió: ya resuelta, el diagnóstico no cambia.
+        if 0 < diferencia <= tolerancia_auto_conciliar() and not flags & _FLAGS_DUDOSOS:
             return _diag("Diferencia menor de importe", "AUTO_CONCILIAR", "ALTA",
                          f"Mismo agente; los importes difieren en {_pesos(diferencia)} (hasta "
                          f"{_pesos(tolerancia_auto_conciliar())} se toma el de ARCA).")
@@ -163,8 +183,12 @@ def _par(p: dict) -> dict:
     if diferencia:
         return _diag("Emparejada a mano con diferencia", "REVISAR_MANUAL", "MEDIA",
                      f"La emparejó una persona y los importes difieren en {_pesos(diferencia)}.")
-    texto = {"P01": "Coinciden importe y fecha; nada contradice que sea el mismo agente.",
-             "P03": "Mismo agente e importe, con la fecha fuera de la tolerancia.",
+    if p["codigo"] == "P01":
+        # El cruce los emparejó solo por importe y fecha: el nombre del asiento no se parece (regla 4).
+        return _diag("Posible CUIT distinto / Grupo económico", "AUTO_CONCILIAR", "MEDIA",
+                     "Coinciden importe y fecha, pero el asiento no trae la CUIT y el nombre no se parece al de ARCA: "
+                     "confirmá que sea el mismo agente o una empresa del grupo antes de aceptarlo.")
+    texto = {"P03": "Mismo agente e importe, con la fecha fuera de la tolerancia.",
              "P04": "Emparejada a mano, sin diferencia de importe."}.get(p["codigo"], "Par sin diferencia de importe.")
     if flags & _FLAGS_DUDOSOS:
         nombres = ", ".join(P.FLAGS[f].lower() for f in sorted(flags & _FLAGS_DUDOSOS))
@@ -179,14 +203,15 @@ class _Contexto:
         self.tolerancia = settings.TOLERANCIA_DIAS
 
     def _otro_lado_abierto(self, p: dict, codigo: str) -> list[dict]:
-        return [q for q in self.partidas if q is not p and q["codigo"] == codigo and _abierta(q)]
+        """Las faltantes del otro lado (sin par en el cruce) que no se quitaron: justificar una no cambia el diagnóstico de la otra."""
+        return [q for q in self.partidas if q is not p and q["codigo"] == codigo and not q.get("excluida")]
 
     def duplicado(self, p: dict) -> dict | None:
-        cuit, importe = _cuit(p), _mayor(p)
-        if not cuit or importe is None:
+        importe = _mayor(p)
+        if importe is None:
             return None
         for q in self.partidas:
-            if q is p or _mayor(q) is None or q.get("excluida") or _cuit(q) != cuit:
+            if q is p or _mayor(q) is None or q.get("excluida") or not mismo_agente(p, q):
                 continue
             dias = _dias(p.get("fecha_erp"), q.get("fecha_erp"))
             if abs(importe - _mayor(q)) > DUPLICADO_IMPORTE or dias is None or dias > DUPLICADO_DIAS:
@@ -198,41 +223,40 @@ class _Contexto:
         return None
 
     def en_vecino(self, p: dict, codigo: str, importe: Decimal) -> dict | None:
-        cuit = _cuit(p)
-        if not cuit:
-            return None
         campo = _arca if codigo == "N01" else _mayor
-        return next((q for q in self.vecinas if q["codigo"] == codigo and _cuit(q) == cuit
-                     and campo(q) is not None and abs(campo(q) - importe) <= ADYACENTE_IMPORTE), None)
+        return next((q for q in self.vecinas if q["codigo"] == codigo and campo(q) is not None
+                     and abs(campo(q) - importe) <= ADYACENTE_IMPORTE and mismo_agente(p, q)), None)
 
     def otro_impuesto(self, p: dict, codigo: str, importe: Decimal) -> dict | None:
-        cuit = _cuit(p)
         campo = _arca if codigo == "N01" else _mayor
-        return next((q for q in self._otro_lado_abierto(p, codigo) if cuit and _cuit(q) == cuit
-                     and (q.get("impuesto") or "") != (p.get("impuesto") or "")
-                     and abs(campo(q) - importe) <= ADYACENTE_IMPORTE), None)
+        return next((q for q in self._otro_lado_abierto(p, codigo)
+                     if (q.get("impuesto") or "") != (p.get("impuesto") or "")
+                     and abs(campo(q) - importe) <= ADYACENTE_IMPORTE and mismo_agente(p, q)), None)
 
     def mismo_agente_otro_importe(self, p: dict, codigo: str, importe: Decimal, fecha) -> dict | None:
-        """Regla 3 entre dos faltantes: misma CUIT y (mismo comprobante o fecha cerca), otro importe."""
-        cuit = _cuit(p)
-        if not cuit:
-            return None
+        """
+        Regla 3 entre dos faltantes: mismo agente y otro importe, con el mismo
+        comprobante o, si no, la fecha cerca y el importe parecido (hasta 10%).
+        """
         propio = normalizar_comprobante(p.get("certificado") or p.get("documento_erp"))
         campo, fecha_otro = (_arca, "fecha_fisco") if codigo == "N01" else (_mayor, "fecha_erp")
         for q in self._otro_lado_abierto(p, codigo):
-            if _cuit(q) != cuit or campo(q) == importe:
+            if campo(q) == importe or not mismo_agente(p, q):
                 continue
             otro = normalizar_comprobante(q.get("certificado") or q.get("documento_erp"))
             dias = _dias(fecha, q.get(fecha_otro))
-            if (propio and otro and (propio in otro or otro in propio)) or (dias is not None and dias <= self.tolerancia):
+            if propio and otro and (propio in otro or otro in propio):
+                return q
+            parecidos = abs(campo(q) - importe) <= DIFERENCIA_RELATIVA * max(campo(q), importe)
+            if parecidos and dias is not None and dias <= self.tolerancia:
                 return q
         return None
 
     def otra_cuit(self, p: dict, codigo: str, importe: Decimal, fecha) -> dict | None:
-        """Regla 4: del otro lado, abierta, mismo importe y misma fecha exactos con otra CUIT."""
+        """Regla 4: del otro lado, abierta, mismo importe y misma fecha exactos de otro agente."""
         campo, fecha_otro = (_arca, "fecha_fisco") if codigo == "N01" else (_mayor, "fecha_erp")
         return next((q for q in self._otro_lado_abierto(p, codigo) if campo(q) == importe
-                     and _dias(fecha, q.get(fecha_otro)) == 0 and _cuit(q) != _cuit(p)), None)
+                     and _dias(fecha, q.get(fecha_otro)) == 0 and not mismo_agente(p, q)), None)
 
 
 def _falta_en_arca(p: dict, ctx: _Contexto) -> dict:

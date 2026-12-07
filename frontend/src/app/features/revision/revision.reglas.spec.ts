@@ -1,5 +1,5 @@
 import { Catalogo, Partida } from '../../core/models/lote.models';
-import { contarSinCompletar, esRedondeo, estadoFila, leerImporte, progreso } from './revision.reglas';
+import { contarSinCompletar, contarSugerenciasAltas, esRedondeo, estadoFila, leerImporte, progreso, sugerenciaAplicable } from './revision.reglas';
 import { CONCILIADO } from './revision.util';
 
 const CATALOGO = { codigos_con_respaldo: ['D01', 'P04'], justificaciones_con_respaldo: ['ajuste', 'error_carga'] } as Catalogo;
@@ -69,5 +69,24 @@ describe('leerImporte', () => {
     expect(leerImporte('1,234.56')).toBe('1234.56');
     expect(leerImporte('abc')).toBeNull();
     expect(leerImporte('')).toBeNull();
+  });
+});
+
+describe('sugerencias del clasificador', () => {
+  it('se aplican con un clic solo si nadie tocó la fila y no es «revisar a mano»', () => {
+    expect(sugerenciaAplicable(partida({ accion_sugerida: 'DIFERIR_PERIODO', confianza: 'ALTA' }))).toBe(true);
+    expect(sugerenciaAplicable(partida({ accion_sugerida: 'REVISAR_MANUAL', confianza: 'MEDIA' }))).toBe(false);
+    expect(sugerenciaAplicable(partida({ accion_sugerida: 'DIFERIR_PERIODO', comentario: 'lo vi yo' }))).toBe(false);
+    expect(sugerenciaAplicable(partida({ accion_sugerida: 'ANULAR_INTERNO', excluida: 1 }))).toBe(false);
+    expect(sugerenciaAplicable(partida({ accion_sugerida: null }))).toBe(false);
+  });
+
+  it('cuenta solo las de confianza alta pendientes', () => {
+    const filas = [
+      partida({ accion_sugerida: 'ANULAR_INTERNO', confianza: 'ALTA' }),
+      partida({ accion_sugerida: 'GENERAR_ASIENTO', confianza: 'MEDIA' }),
+      partida({ accion_sugerida: 'AUTO_CONCILIAR', confianza: 'ALTA', justificacion: 'aceptada' }),
+    ];
+    expect(contarSugerenciasAltas(filas)).toBe(1);
   });
 });

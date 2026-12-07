@@ -3,7 +3,7 @@ import { Component, ElementRef, computed, inject, input, linkedSignal, signal, v
 import { CuitPipe, formatearCuit } from '../../core/cuit.pipe';
 import { Adjunto, CambioPartida, Partida } from '../../core/models/lote.models';
 import { LotesStore } from '../../core/services/lotes.store';
-import { diferenciaFila, ESTADO_FILA, EstadoFila, leerImporte } from './revision.reglas';
+import { ACCION_SUGERIDA, CONFIANZA, diferenciaFila, ESTADO_FILA, EstadoFila, leerImporte, sugerenciaAplicable } from './revision.reglas';
 import { peso, pesos } from './revision.util';
 
 const FALTANTE = 'bg-red-50 text-red-700 ring-red-200';
@@ -82,18 +82,30 @@ type Panel = 'ajustar' | 'descartar' | 'detalle' | null;
       <td>
         <div class="flex flex-wrap gap-1">
           @for (m of motivos(); track m.texto) {
-            <span class="rounded px-1.5 py-0.5 text-[11px] leading-none font-medium ring-1 ring-inset" [class]="m.clase" [title]="m.ayuda || m.texto">{{ m.texto }}</span>
+            <span class="inline-block rounded px-1.5 py-0.5 text-[11px] leading-tight font-medium ring-1 ring-inset" [class]="m.clase" [title]="m.ayuda || m.texto">{{ m.texto }}</span>
           }
         </div>
+        @if (p.confianza) {
+          <p class="mt-1 text-[11px] text-slate-500" [title]="p.detalle_diagnostico ?? ''">{{ confianza[p.confianza].texto }}</p>
+          <span class="sr-only">{{ p.detalle_diagnostico }}</span>
+        }
       </td>
       <td class="sticky right-0 bg-white text-right whitespace-nowrap shadow-[-10px_0_10px_-10px_rgba(15,23,42,0.18)]" [class.z-20]="menu()">
         <!-- Una acción principal a la vista; descartar / volver a incluir y el detalle, en el menú ⋮ -->
         <div #zonaMenu class="relative inline-flex items-center justify-end gap-1.5">
+          @if (editar() && sugerida(); as s) {
+            <!-- La acción que sugiere el clasificador, en un clic (justificar a mano queda en el menú ⋮) -->
+            <button type="button" (click)="aplicarSugerencia()" [disabled]="store.ocupado()" [title]="s.ayuda"
+              class="rounded-md border px-2.5 py-1 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40"
+              [class]="p.confianza === 'ALTA' ? 'border-brand-700 bg-brand-700 text-white hover:bg-brand-800' : 'border-brand-700 bg-white text-brand-700 hover:bg-brand-50'">{{ s.boton }}</button>
+          }
           @if (editar()) {
+            @if (!sugerida()) {
             <button type="button" (click)="abrir('ajustar')" [disabled]="store.ocupado() || estado() === 'descartada'"
               title="Justificar o ajustar el importe de esta excepción" [attr.aria-expanded]="panel() === 'ajustar'"
               class="rounded-md border px-2.5 py-1 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40"
-              [class]="panel() === 'ajustar' ? 'border-brand-700 bg-brand-700 text-white' : 'border-brand-700 bg-white text-brand-700 hover:bg-brand-50'">Conciliar</button>
+              [class]="panel() === 'ajustar' ? 'border-brand-700 bg-brand-700 text-white' : 'border-brand-700 bg-white text-brand-700 hover:bg-brand-50'">{{ p.accion_sugerida === 'REVISAR_MANUAL' ? 'Revisar' : 'Conciliar' }}</button>
+            }
             <button type="button" (click)="menu.set(!menu())" aria-haspopup="menu" [attr.aria-expanded]="menu()" aria-label="Más acciones" title="Más acciones"
               class="relative flex h-7 w-7 items-center justify-center rounded-md border transition-colors"
               [class]="menu() || panel() === 'descartar' || panel() === 'detalle' ? 'border-slate-400 bg-slate-100 text-ink' : 'border-[#cbd5e1] bg-white text-slate-600 hover:bg-slate-50 hover:text-ink'">
@@ -106,6 +118,9 @@ type Panel = 'ajustar' | 'descartar' | 'detalle' | null;
             @if (menu()) {
               <div role="menu" aria-label="Acciones de la excepción"
                 class="absolute top-full right-0 z-30 mt-1 w-56 overflow-hidden rounded-lg border border-line bg-white py-1 text-left text-sm shadow-lg">
+                @if (sugerida()) {
+                  <button type="button" role="menuitem" (click)="menu.set(false); abrir('ajustar')" [disabled]="store.ocupado()" [class]="itemMenu">Justificar a mano</button>
+                }
                 @if (estado() === 'descartada') {
                   <button type="button" role="menuitem" (click)="menu.set(false); restaurar()" [disabled]="store.ocupado()" [class]="itemMenu">Volver a incluir en el cruce</button>
                 } @else {
@@ -146,6 +161,9 @@ type Panel = 'ajustar' | 'descartar' | 'detalle' | null;
         @switch (panel()) {
           @case ('ajustar') {
             <form (submit)="$event.preventDefault(); guardarAjuste()" class="mt-2 grid gap-2 rounded-lg border border-line bg-canvas p-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
+              @if (p.detalle_diagnostico) {
+                <p class="text-slate-600 sm:col-span-2"><span class="font-semibold text-ink">{{ p.motivo_detectado }}:</span> {{ p.detalle_diagnostico }}</p>
+              }
               <label class="block">
                 <span class="font-semibold">Justificación</span>
                 <select [value]="borrador().justificacion" (change)="campo('justificacion', $any($event.target).value)"
@@ -195,6 +213,10 @@ type Panel = 'ajustar' | 'descartar' | 'detalle' | null;
           }
           @case ('detalle') {
             <div class="mt-2 grid gap-x-6 gap-y-1 rounded-lg border border-line bg-canvas p-3 sm:grid-cols-2">
+              @if (p.motivo_detectado) {
+                <p class="sm:col-span-2"><span class="text-muted">Diagnóstico:</span> <span class="font-semibold">{{ p.motivo_detectado }}</span>
+                  ({{ p.confianza ? confianza[p.confianza].texto.toLowerCase() : '' }}) — {{ p.detalle_diagnostico }}</p>
+              }
               <p><span class="text-muted">Impuesto:</span> {{ p.impuesto || '—' }}</p>
               <p><span class="text-muted">Criterio del cruce:</span> {{ p.criterio || '—' }}</p>
               <p><span class="text-muted">Fecha ARCA:</span> {{ p.fecha_fisco ? (p.fecha_fisco | date: 'dd/MM/yyyy') : '—' }}</p>
@@ -238,6 +260,7 @@ type Panel = 'ajustar' | 'descartar' | 'detalle' | null;
 export class FilaPartida {
   protected readonly store = inject(LotesStore);
   protected readonly estados = ESTADO_FILA;
+  protected readonly confianza = CONFIANZA;
   protected readonly pesos = pesos;
   protected readonly peso = peso;
 
@@ -280,9 +303,18 @@ export class FilaPartida {
   protected readonly extensiones = computed(() => (this.store.catalogo()?.adjuntos_permitidos ?? ['.pdf', '.jpg', '.jpeg', '.png']).join(','));
   protected readonly importeInvalido = computed(() => !!this.borrador().importe.trim() && leerImporte(this.borrador().importe) === null);
 
+  /** La acción sugerida que se ejecuta con el botón principal, si nadie tocó la fila todavía. */
+  protected readonly sugerida = computed(() => {
+    const p = this.partida();
+    return sugerenciaAplicable(p) && p.accion_sugerida ? ACCION_SUGERIDA[p.accion_sugerida] : null;
+  });
+
   protected readonly motivos = computed(() => {
     const p = this.partida();
     const catalogo = this.store.catalogo();
+    if (p.motivo_detectado && p.confianza) {
+      return [{ texto: p.motivo_detectado, clase: CONFIANZA[p.confianza].clase, ayuda: `${CONFIANZA[p.confianza].texto}. ${p.detalle_diagnostico ?? ''}` }];
+    }
     const motivo = MOTIVOS[p.codigo] ?? { texto: p.estado, clase: OBSERVADA };
     const lista = [{ ...motivo, ayuda: catalogo?.codigos[p.codigo] ?? p.estado }];
     if (p.flags.includes('FUERA_PER')) lista.push({ texto: 'Fuera de período', clase: OBSERVADA, ayuda: catalogo?.flags['FUERA_PER'] ?? '' });
@@ -322,6 +354,10 @@ export class FilaPartida {
 
   protected restaurar(): void {
     this.guardar({ excluida: false });
+  }
+
+  protected aplicarSugerencia(): void {
+    this.store.aplicarSugerencia(this.loteId(), this.partida().clave, this.version()).subscribe((ok) => ok && this.panel.set(null));
   }
 
   private guardar(cambios: CambioPartida): void {

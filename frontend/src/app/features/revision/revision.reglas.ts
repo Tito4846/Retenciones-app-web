@@ -1,4 +1,4 @@
-import { Adjunto, Catalogo, Partida } from '../../core/models/lote.models';
+import { AccionSugerida, Adjunto, Catalogo, Confianza, Partida } from '../../core/models/lote.models';
 import { centavos, CONCILIADO } from './revision.util';
 
 /**
@@ -91,4 +91,37 @@ export function leerImporte(texto: string): string | null {
 /** La diferencia de la fila en centavos, con el ajuste si lo tiene. */
 export function diferenciaFila(p: Partida): number {
   return centavos(p.importe_fisco) - centavos(p.importe_ajustado ?? p.importe_erp);
+}
+
+/** El botón de la fila según la acción que sugiere el clasificador. */
+export const ACCION_SUGERIDA: Record<AccionSugerida, { boton: string; ayuda: string }> = {
+  AUTO_CONCILIAR: { boton: 'Aceptar', ayuda: 'Acepta el par y, si hay una diferencia menor, toma el importe de ARCA.' },
+  DIFERIR_PERIODO: { boton: 'Diferir', ayuda: 'La justifica como diferencia temporal: se registra en otro período.' },
+  ANULAR_INTERNO: { boton: 'Anular', ayuda: 'Saca del cruce el asiento duplicado (se puede volver a incluir). Anulalo también en Xubio.' },
+  RECLASIFICAR_IMPUESTO: { boton: 'Reclasificar', ayuda: 'La justifica como error de carga del impuesto: falta adjuntar el respaldo.' },
+  GENERAR_ASIENTO: { boton: 'Cargar en Mayor', ayuda: 'Ajusta el Mayor con el importe de ARCA: cargá el asiento en Xubio y adjuntá el certificado.' },
+  RECLAMAR_AGENTE: { boton: 'Reclamar', ayuda: 'La deja aceptada con la nota de reclamarle al agente que la declare en ARCA.' },
+  REVISAR_MANUAL: { boton: 'Revisar', ayuda: 'No hay una acción automática: justificala a mano.' },
+};
+
+/** Color del motivo según la confianza del diagnóstico. */
+export const CONFIANZA: Record<Confianza, { texto: string; clase: string }> = {
+  ALTA: { texto: 'Confianza alta', clase: 'bg-emerald-50 text-emerald-800 ring-emerald-200' },
+  MEDIA: { texto: 'Confianza media', clase: 'bg-amber-50 text-amber-800 ring-amber-200' },
+  BAJA: { texto: 'Confianza baja', clase: 'bg-red-50 text-red-700 ring-red-200' },
+};
+
+/** Nadie la tocó todavía: ni justificada, ni comentada, ni descartada (igual que en el servidor). */
+export function sinTocar(p: Partida): boolean {
+  return !p.excluida && !p.justificacion && !(p.comentario ?? '').trim();
+}
+
+/** La sugerencia se puede ejecutar con un clic (lo de «revisar a mano» abre el formulario). */
+export function sugerenciaAplicable(p: Partida): boolean {
+  return !!p.accion_sugerida && p.accion_sugerida !== 'REVISAR_MANUAL' && sinTocar(p);
+}
+
+/** Las que resuelve «Resolver sugerencias de alta confianza». */
+export function contarSugerenciasAltas(partidas: Partida[]): number {
+  return partidas.filter((p) => p.confianza === 'ALTA' && sugerenciaAplicable(p)).length;
 }

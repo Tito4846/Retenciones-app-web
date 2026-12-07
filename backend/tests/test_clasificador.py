@@ -100,8 +100,13 @@ def test_diferencia_de_importe_hasta_la_tolerancia(monkeypatch):
 
 
 def test_dos_faltantes_del_mismo_agente_con_otro_importe():
-    d = _diag([_arca("a", "100.00", "2026-10-10"), _mayor("b", "130.00", "2026-10-12")])
+    d = _diag([_arca("a", "100.00", "2026-10-10"), _mayor("b", "108.00", "2026-10-12")])
     assert (d["a"]["motivo_detectado"], d["a"]["accion_sugerida"]) == ("Diferencia de importe", "REVISAR_MANUAL")
+    # Sin el comprobante, importes muy distintos son otra retención.
+    assert _diag([_arca("a", "8300.75"), _mayor("b", "1500.00")])["a"]["accion_sugerida"] == "GENERAR_ASIENTO"
+    # Con el mismo comprobante, aunque difieran mucho.
+    d = _diag([_arca("a", "8300.75", certificado="0001-00077777"), _mayor("b", "1500.00", documento_erp="REC 77777")])
+    assert d["a"]["motivo_detectado"] == "Diferencia de importe"
 
 
 def test_mismo_importe_y_fecha_con_otra_cuit():
@@ -192,3 +197,32 @@ def test_aplicar_las_de_alta_confianza(ruta_arca, ruta_mayor, monkeypatch):
     for p in r.json()["partidas"]:
         if p["clave"] != falta["clave"] and p["confianza"] in ("MEDIA", "BAJA"):
             assert p["justificacion"] == ""
+
+
+def test_asientos_sin_cuit_se_comparan_por_razon_social():
+    """Xubio casi nunca trae la CUIT del asiento: vale la razón social parecida."""
+    sin_cuit = {"cuit": "", "razon_social": "Proveedor S.R.L."}
+    d = _diag([_mayor("a", "100.00", orden=1, **sin_cuit), _mayor("b", "100.00", "2026-10-11", orden=2, **sin_cuit)])
+    assert d["b"]["accion_sugerida"] == "ANULAR_INTERNO"
+    vecina = {**_arca("x", "100.00"), "_periodo": "2026-11"}
+    assert _diag([_mayor("a", "100.00", **sin_cuit)], [vecina])["a"]["accion_sugerida"] == "DIFERIR_PERIODO"
+    otro = {"cuit": "", "razon_social": "Distribuidora Norte SA"}
+    assert _diag([_mayor("a", "100.00", **otro)], [vecina])["a"]["accion_sugerida"] != "DIFERIR_PERIODO"
+
+
+def test_par_solo_por_importe_y_fecha_es_posible_grupo_economico():
+    d = _diag([_p("a", "P01", importe_fisco="3210.50", importe_erp="3210.50")])["a"]
+    assert (d["motivo_detectado"], d["accion_sugerida"], d["confianza"]) == (
+        "Posible CUIT distinto / Grupo económico", "AUTO_CONCILIAR", "MEDIA")
+
+
+def test_el_diagnostico_no_cambia_al_resolverla():
+    chica = _p("a", "D01", importe_fisco="100.00", importe_erp="99.40")
+    resuelta = {**chica, "justificacion": "aceptada", "comentario": "ok", "importe_ajustado": "100.00"}
+    assert _diag([chica])["a"] == _diag([resuelta])["a"]
+
+
+def test_justificar_un_lado_no_cambia_el_diagnostico_del_otro():
+    mayor = _mayor("a", "100.00", impuesto="IVA", justificacion="error_carga", comentario="ok")
+    d = _diag([mayor, _arca("b", "100.40", "2026-10-20", impuesto="Ganancias")])
+    assert d["b"]["accion_sugerida"] == "RECLASIFICAR_IMPUESTO"
