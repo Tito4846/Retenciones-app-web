@@ -32,24 +32,17 @@ export class ExcelLote {
 
   readonly detalle = input.required<DetalleLote>();
   readonly editar = input(false);
-  readonly revisar = input(false);
 
   protected readonly aprobado = computed(() => this.detalle().lote.estado === 'aprobado');
   protected readonly vigente = computed(() => this.detalle().versiones.find((v) => v.numero === this.detalle().lote.version_vigente) ?? null);
   protected readonly textoDescargar = computed(() =>
     this.aprobado()
-      ? 'Descargar el Excel aprobado (la versión definitiva)'
-      : this.revisar()
-        ? 'Descargar el Excel de la versión enviada, para revisarlo'
-        : this.editar()
-          ? 'Descargar el Excel de trabajo para completar excepciones en bloque'
-          : 'Descargar el Excel de la versión vigente',
+      ? 'Descargar el Excel confirmado (la versión definitiva)'
+      : this.editar()
+        ? 'Descargar el Excel de trabajo para completar excepciones en bloque'
+        : 'Descargar el Excel de la versión vigente',
   );
-  protected readonly textoSubir = computed(() =>
-    this.revisar()
-      ? 'Subir el Excel corregido: crea una versión nueva del lote'
-      : 'Subir el Excel completado: crea una versión nueva del lote',
-  );
+  protected readonly textoSubir = computed(() => 'Subir el Excel completado: crea una versión nueva del lote');
 
   protected descargar(): void {
     const v = this.vigente();

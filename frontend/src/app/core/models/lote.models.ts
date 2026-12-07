@@ -140,7 +140,25 @@ export interface Partida {
   editado_utc: string | null;
   /** Lo que le falta para poder enviarse (vacío = lista). */
   faltas: string[];
+  /** Diagnóstico del clasificador de excepciones (null en las que concilian solas). */
+  motivo_detectado: string | null;
+  accion_sugerida: AccionSugerida | null;
+  confianza: Confianza | null;
+  detalle_diagnostico: string | null;
+  /** La otra fila que explica el diagnóstico (el asiento original de un duplicado…). */
+  referencia: string | null;
 }
+
+export type AccionSugerida =
+  | 'AUTO_CONCILIAR'
+  | 'DIFERIR_PERIODO'
+  | 'ANULAR_INTERNO'
+  | 'RECLASIFICAR_IMPUESTO'
+  | 'GENERAR_ASIENTO'
+  | 'RECLAMAR_AGENTE'
+  | 'REVISAR_MANUAL';
+
+export type Confianza = 'ALTA' | 'MEDIA' | 'BAJA';
 
 /** Lo que se corrige de una partida desde la pantalla. */
 export interface CambioPartida {
@@ -208,6 +226,8 @@ export interface DetalleLote {
 }
 
 export interface Catalogo {
+  /** Diferencia de importe que se toma como redondeo (no pide comprobante). */
+  redondeo_maximo?: string;
   estados_partida: string[];
   codigos: Record<string, string>;
   flags: Record<string, string>;

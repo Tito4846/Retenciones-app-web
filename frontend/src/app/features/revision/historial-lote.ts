@@ -21,6 +21,8 @@ const ACCIONES: Record<string, string> = {
   observacion_reabierta: 'Reabrió una observación',
   rechazado: 'Devolvió para corregir',
   aprobado: 'Aprobó',
+  confirmado: 'Confirmó el lote',
+  resuelto_automatico: 'Resolvió excepciones automáticamente',
   anulado: 'Anuló',
   exportacion: 'Generó la exportación fiscal',
   lote_eliminado: 'Eliminó el lote',

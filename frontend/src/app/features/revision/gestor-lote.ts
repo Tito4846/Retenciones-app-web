@@ -47,9 +47,8 @@ export class GestorLote {
   protected readonly store = inject(LotesStore);
 
   readonly detalle = input.required<DetalleLote>();
-  /** Le toca trabajarlo a quien mira: el que prepara, o el supervisor que corrige en revisión. */
+  /** El lote está abierto y quien mira prepara lotes: lo puede corregir. */
   readonly editar = input(false);
-  readonly revisar = input(false);
 
   private readonly selector = viewChild<ElementRef<HTMLInputElement>>('selector');
   protected readonly vigente = computed(() => this.detalle().versiones.find((v) => v.numero === this.detalle().lote.version_vigente) ?? null);

@@ -57,28 +57,28 @@ export class SeguimientoLote {
   protected readonly leible = ESTADO_LEIBLE;
   readonly detalle = input.required<DetalleLote>();
 
+  /** Sin circuito de aprobación: quién lo preparó y quién lo confirmó (o anuló). */
   protected readonly pasos = computed<Paso[]>(() => {
     const { lote, decisiones } = this.detalle();
     const ultima = (tipo: string) => [...decisiones].reverse().find((d) => d.tipo === tipo) ?? null;
-    const envio = ultima('envio');
-    const rechazo = ultima('rechazo');
-    const aprobacion = ultima('aprobacion');
     const { estado } = lote;
-    const devuelto = estado === 'rechazado';
-    const enviado = ['pendiente', 'en_revision', 'aprobado'].includes(estado);
-
+    if (estado === 'anulado') {
+      const anulacion = ultima('anulacion');
+      return [
+        { titulo: 'Preparó', quien: lote.maker_nombre, fecha: lote.creado_utc, estado: 'hecho' },
+        { titulo: 'Anuló', quien: anulacion?.usuario_nombre ?? '', fecha: anulacion?.fecha_utc ?? null, estado: 'devuelto' },
+      ];
+    }
+    const confirmacion = ultima('aprobacion');
+    const confirmado = estado === 'aprobado';
     return [
-      { titulo: 'Preparó', quien: lote.maker_nombre, fecha: lote.creado_utc, estado: estado === 'borrador' ? 'actual' : devuelto ? 'actual' : 'hecho' },
-      { titulo: 'Envió', quien: enviado ? (envio?.usuario_nombre ?? '') : '', fecha: enviado ? (envio?.fecha_utc ?? null) : null, estado: enviado ? 'hecho' : 'pendiente' },
-      devuelto
-        ? { titulo: 'Devolvió', quien: rechazo?.usuario_nombre ?? '', fecha: rechazo?.fecha_utc ?? null, estado: 'devuelto' }
-        : {
-            titulo: 'Revisa',
-            quien: lote.checker_nombre ?? (estado === 'pendiente' ? 'Sin tomar' : ''),
-            fecha: null,
-            estado: estado === 'aprobado' ? 'hecho' : estado === 'pendiente' || estado === 'en_revision' ? 'actual' : 'pendiente',
-          },
-      { titulo: 'Aprobó', quien: aprobacion?.usuario_nombre ?? '', fecha: aprobacion?.fecha_utc ?? null, estado: estado === 'aprobado' ? 'hecho' : 'pendiente' },
+      { titulo: 'Preparó', quien: lote.maker_nombre, fecha: lote.creado_utc, estado: confirmado ? 'hecho' : 'actual' },
+      {
+        titulo: 'Confirmó',
+        quien: confirmado ? (confirmacion?.usuario_nombre ?? lote.checker_nombre ?? '') : '',
+        fecha: confirmado ? (confirmacion?.fecha_utc ?? null) : null,
+        estado: confirmado ? 'hecho' : 'pendiente',
+      },
     ];
   });
 }

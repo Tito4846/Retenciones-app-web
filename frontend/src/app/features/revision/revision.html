@@ -1,4 +1,4 @@
-<h1 class="sr-only">Revisión</h1>
+<h1 class="sr-only">Lotes</h1>
 
 <div class="grid gap-4 xl:h-[calc(100vh-5rem)] xl:grid-cols-[300px_minmax(0,1fr)]">
   <app-bandeja-lotes class="max-h-96 xl:max-h-none" [(seleccion)]="seleccionId" />
@@ -42,9 +42,9 @@
 
       <div class="min-h-0 flex-1 space-y-5 p-6 xl:overflow-y-auto">
         <!-- Sticky: asoma 3.25rem (h-11 + pb-2), por eso la cabecera de la tabla va en top-13 -->
-        <div class="sticky -top-6 z-20 -mx-6 -mt-6 flex gap-3 border-b border-line bg-canvas/95 px-6 pt-6 pb-2 backdrop-blur">
+        <div class="sticky -top-6 -left-6 z-20 -mx-6 -mt-6 flex gap-3 border-b border-line bg-canvas/95 px-6 pt-6 pb-2 backdrop-blur">
           <app-marcador-cruce class="h-11 min-w-0 flex-1" [sistema]="totales().sistema" [declarado]="totales().declarado" />
-          <app-excel-lote class="h-11 shrink-0" [detalle]="det" [editar]="p.editar" [revisar]="p.revisar" />
+          <app-excel-lote class="h-11 shrink-0" [detalle]="det" [editar]="p.editar" />
         </div>
 
         @if (p.editar && det.lote.estado === 'rechazado' && ultimoRechazo(); as r) {
@@ -55,7 +55,7 @@
         }
 
         @if (det.partidas.length) {
-          <app-gestor-lote [detalle]="det" [editar]="p.editar" [revisar]="p.revisar" />
+          <app-gestor-lote [detalle]="det" [editar]="p.editar" />
         } @else {
           <div class="rounded-xl border border-line bg-white p-4 text-sm">
             <p class="font-semibold">Este lote viene de la bandeja anterior y no tiene partidas.</p>
@@ -75,7 +75,7 @@
         </details>
       </div>
 
-      <app-acciones-lote [detalle]="det" [permisos]="p" [trabasEnviar]="trabasEnviar()" [trabasAprobar]="trabasAprobar()" [pendiente]="pendiente()" (eliminado)="alEliminar()" />
+      <app-acciones-lote [detalle]="det" [permisos]="p" [trabas]="trabasConfirmar()" [pendiente]="pendiente()" (eliminado)="alEliminar()" />
     </section>
   } @else {
     <section class="flex items-center justify-center rounded-2xl border border-dashed border-line p-10 text-center text-muted">

@@ -99,10 +99,7 @@ def test_ciclo_completo_maker_checker(ruta_arca, ruta_mayor):
     lote = cliente.post(base + "/enviar", data={"version": 1}, headers=ANA).json()
     assert lote["lote"]["estado"] == "pendiente" and lote["versiones"][0]["sellada_utc"]
 
-    # Mientras espera, la empleada no puede tocar nada.
     clave = lote["partidas"][0]["clave"]
-    assert cliente.patch(f"{base}/partidas/{clave}", json={"version": 1, "comentario": "x"}, headers=ANA).status_code == 409
-
     lote = cliente.post(base + "/tomar", headers=LUIS).json()
     assert lote["lote"]["estado"] == "en_revision" and lote["lote"]["checker_id"] == "luis"
 
@@ -411,10 +408,6 @@ def test_el_supervisor_corrige_sin_devolver_y_aprueba(ruta_arca, ruta_mayor):
     clave = lote["partidas"][0]["clave"]
     cliente.put(f"{base}/controles/datos", json={"version": 1, "ok": True}, headers=LUIS)
 
-    # La empleada ya no puede tocarlo, ni otro supervisor que no lo tomó.
-    assert cliente.patch(f"{base}/partidas/{clave}", json={"version": 1, "comentario": "x"}, headers=ANA).status_code == 403
-    assert cliente.patch(f"{base}/partidas/{clave}", json={"version": 1, "comentario": "x"}, headers=EVA).status_code == 403
-
     # La corrección arma v2 sin sellar: el lote sigue en revisión y v1 queda como se envió.
     r = cliente.patch(f"{base}/partidas/{clave}", json={"version": 1, "comentario": "Corregido por Luis"}, headers=LUIS)
     assert r.status_code == 200, r.text
@@ -664,7 +657,6 @@ def test_el_supervisor_sube_un_excel_corregido_sin_devolver(ruta_arca, ruta_mayo
     salida = io.BytesIO()
     libro.save(salida)
     subir = lambda quien: cliente.post(f"{base}/versiones", data={"version_base": "1"}, files={"archivo": ("x.xlsx", salida.getvalue())}, headers=quien)  # noqa: E731
-    assert subir(ANA).status_code == 403
     r = subir(LUIS)
     assert r.status_code == 201, r.text
     lote = r.json()
@@ -882,3 +874,75 @@ def test_un_empleado_solo_ve_y_toca_sus_lotes(ruta_arca, ruta_mayor):
 
     # Un lote que no existe sigue dando 404, no 403.
     assert cliente.get("/api/lotes/no-existe", headers=beto).status_code == 404
+
+
+# --- Sin circuito de aprobación: Confirmar y Resolver automáticamente -----------
+
+
+def test_confirmar_cierra_el_lote_en_un_paso_sin_revisor(ruta_arca, ruta_mayor):
+    lote = _lote(ruta_arca, ruta_mayor)
+    base = f"/api/lotes/{lote['lote']['id']}"
+    # Quien lo preparó lo confirma directo, aunque queden cosas sin resolver (se avisan en pantalla).
+    r = cliente.post(base + "/confirmar", json={"version": 1}, headers=ANA)
+    assert r.status_code == 200, r.text
+    lote = r.json()
+    assert lote["lote"]["estado"] == "aprobado" and lote["lote"]["checker_id"] == "ana" and lote["lote"]["hash_aprobado"]
+    assert lote["versiones"][0]["sellada_utc"]
+    # Cerrado: ni se confirma de nuevo ni se edita.
+    assert cliente.post(base + "/confirmar", json={"version": 1}, headers=ANA).status_code == 409
+    clave = lote["partidas"][0]["clave"]
+    assert cliente.patch(f"{base}/partidas/{clave}", json={"version": 1, "comentario": "x"}, headers=ANA).status_code == 409
+    eventos = [e["action_type"] for e in cliente.get(base + "/auditoria", headers=ANA).json()["eventos"]]
+    assert "confirmado" in eventos
+
+
+def test_confirmar_un_lote_que_estaba_en_revision(ruta_arca, ruta_mayor):
+    lote, base = _en_revision(ruta_arca, ruta_mayor)
+    # Los lotes del circuito viejo también se confirman, por cualquiera que prepara.
+    r = cliente.post(base + "/confirmar", json={"version": lote["lote"]["version_vigente"]}, headers=ANA)
+    assert r.status_code == 200, r.text
+    assert r.json()["lote"]["estado"] == "aprobado"
+
+
+def test_resolver_automatico_solo_lo_seguro(ruta_arca, ruta_mayor, monkeypatch):
+    lote = _lote(ruta_arca, ruta_mayor)
+    base = f"/api/lotes/{lote['lote']['id']}"
+    # El par del banco tiene la CUIT con dígito verificador inválido: no se resuelve solo.
+    r = cliente.post(base + "/resolver-automatico", json={"version": 1}, headers=ANA)
+    assert r.status_code == 200, r.text
+    assert r.json()["resolucion"] == {"resueltas": 0, "quedan": 4}
+
+    # Con la CUIT bien, el mismo par (mismo importe, fecha fuera de tolerancia) se acepta solo.
+    monkeypatch.setattr(lotes.C, "_FLAGS_DUDOSOS", {"DUP", "FUERA_PER"})
+    lote = cliente.post(base + "/resolver-automatico", json={"version": 1}, headers=ANA).json()
+    banco = next(p for p in lote["partidas"] if p["codigo"] == "P03")
+    assert banco["justificacion"] == "aceptada" and "automáticamente" in banco["comentario"] and banco["faltas"] == []
+    # Lo que falta de un lado queda para la persona.
+    for p in lote["partidas"]:
+        if p["codigo"] in ("N01", "N02"):
+            assert p["justificacion"] == "" and p["comentario"] == ""
+    assert lote["resolucion"] == {"resueltas": 1, "quedan": 3}
+    # Borrador: en el lugar, sin versión nueva. Una segunda vez no hace nada.
+    assert lote["lote"]["version_vigente"] == 1
+    otra = cliente.post(base + "/resolver-automatico", json={"version": 1}, headers=ANA).json()
+    assert otra["resolucion"]["resueltas"] == 0
+
+
+def test_resolucion_automatica_reglas():
+    base = {"estado": "Pendiente de Comprobante", "excluida": 0, "justificacion": "", "comentario": "", "flags": [],
+            "importe_fisco": "100.00", "importe_erp": "100.00", "importe_ajustado": None}
+    assert lotes._resolucion_automatica({**base, "codigo": "P01"})["justificacion"] == "aceptada"
+    # CUIT distinta, duplicado o fuera de período: no.
+    assert lotes._resolucion_automatica({**base, "codigo": "P02"}) is None
+    assert lotes._resolucion_automatica({**base, "codigo": "P01", "flags": ["DUP"]}) is None
+    assert lotes._resolucion_automatica({**base, "codigo": "P03", "flags": ["FUERA_PER"]}) is None
+    assert lotes._resolucion_automatica({**base, "codigo": "P03", "flags": ["CUIT_INV"]}) is None
+    # Ya justificada a mano: no se pisa.
+    assert lotes._resolucion_automatica({**base, "codigo": "P01", "comentario": "lo vi yo"}) is None
+    # Diferencia menor (hasta TOLERANCIA_AUTO_CONCILIAR, $ 5): se toma ARCA. Más: lo mira una persona.
+    redondeo = lotes._resolucion_automatica({**base, "codigo": "D01", "importe_erp": "99.40"})
+    assert redondeo["importe_ajustado"] == "100.00" and "redondeo" in redondeo["comentario"]
+    assert lotes._resolucion_automatica({**base, "codigo": "D01", "importe_erp": "96.00"})["importe_ajustado"] == "100.00"
+    assert lotes._resolucion_automatica({**base, "codigo": "D01", "importe_erp": "94.99"}) is None
+    # Faltantes: nunca.
+    assert lotes._resolucion_automatica({**base, "codigo": "N01", "importe_erp": None}) is None

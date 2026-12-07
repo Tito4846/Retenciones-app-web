@@ -15,9 +15,14 @@ import {
   NuevoLote,
 } from '../models/lote.models';
 import { ConciliacionService } from './conciliacion.service';
+
+export interface ResolucionAutomatica {
+  resueltas: number;
+  quedan: number;
+}
 import { SesionService } from './sesion.service';
 
-/** Los lotes de conciliación y su circuito de revisión (Maker-Checker). */
+/** Los lotes de conciliación: se trabajan, se resuelven (a mano o solos) y se confirman. */
 @Injectable({ providedIn: 'root' })
 export class LotesStore {
   private readonly http = inject(HttpClient);
@@ -39,12 +44,8 @@ export class LotesStore {
   /** El rechazo del Excel subido: se muestra en el gestor del lote, no arriba de todo. */
   readonly errorExcel = signal<ErrorApi | null>(null);
 
-  /** Lo que espera algo de quien está usando el módulo (contador del menú). */
-  readonly paraMi = computed(() => {
-    const usuario = this.sesion.usuario();
-    if (!usuario) return 0;
-    return this.lotes().filter((l) => this.esperaA(l, usuario.id)).length;
-  });
+  /** Los lotes abiertos, por confirmar (contador del menú). */
+  readonly paraMi = computed(() => (this.sesion.usuario() ? this.lotes().filter((l) => this.porConfirmar(l)).length : 0));
 
   constructor() {
     // Al cambiar de usuario, la bandeja se vuelve a pedir con sus permisos.
@@ -59,23 +60,9 @@ export class LotesStore {
     });
   }
 
-  /**
-   * Si el lote va en «Mis Tareas»: lo que ya es tuyo para mover. Un lote
-   * enviado que todavía no tomó nadie no es de nadie: queda en «Esperando
-   * Revisión» también para el supervisor, hasta que lo toma (ahí pasa a sus
-   * tareas). `esperaA` igual lo cuenta, para avisarle que hay algo nuevo.
-   */
-  enMisTareas(l: LoteListado, usuarioId: string): boolean {
-    return l.estado !== 'pendiente' && this.esperaA(l, usuarioId);
-  }
-
-  esperaA(l: LoteListado, usuarioId: string): boolean {
-    if (this.sesion.puedePreparar() && l.maker_id === usuarioId && (l.estado === 'borrador' || l.estado === 'rechazado')) return true;
-    if (this.sesion.esSupervisor()) {
-      if (l.estado === 'pendiente' && !l.autores.includes(usuarioId)) return true;
-      if (l.estado === 'en_revision' && l.checker_id === usuarioId) return true;
-    }
-    return false;
+  /** Sin circuito de aprobación: todo lote abierto está por confirmar, para cualquiera que prepara lotes. */
+  porConfirmar(l: LoteListado): boolean {
+    return this.sesion.puedePreparar() && l.estado !== 'aprobado' && l.estado !== 'anulado';
   }
 
   cargar(): void {
@@ -177,22 +164,26 @@ export class LotesStore {
     return this.accion(this.http.delete<DetalleLote>(`${this.api}/${loteId}/adjuntos/${adjuntoId}`));
   }
 
-  enviar(loteId: string, version: number, comentario: string, evidencia: File[] = []): Observable<boolean> {
-    const datos = this.conEvidencia(version, evidencia);
-    datos.append('comentario', comentario);
-    return this.accion(this.http.post<DetalleLote>(`${this.api}/${loteId}/enviar`, datos));
+  /** Cierra el lote en un paso (sin envío ni revisor). */
+  confirmar(loteId: string, version: number): Observable<boolean> {
+    return this.accion(this.http.post<DetalleLote>(`${this.api}/${loteId}/confirmar`, { version }));
   }
 
-  tomar(loteId: string): Observable<boolean> {
-    return this.accion(this.http.post<DetalleLote>(`${this.api}/${loteId}/tomar`, {}));
+  /** La app resuelve sola las excepciones seguras. Devuelve cuántas resolvió y cuántas quedan (null si falló). */
+  /** Ejecuta la acción que sugiere el clasificador para una partida. */
+  aplicarSugerencia(loteId: string, clave: string, version: number): Observable<boolean> {
+    return this.accion(
+      this.http.post<DetalleLote>(`${this.api}/${loteId}/partidas/${encodeURIComponent(clave)}/aplicar-sugerencia`, { version }),
+    );
   }
 
-  rechazar(loteId: string, version: number, motivo: string): Observable<boolean> {
-    return this.accion(this.http.post<DetalleLote>(`${this.api}/${loteId}/rechazar`, { version, motivo, observaciones: [] }));
-  }
-
-  aprobar(loteId: string, version: number, evidencia: File[] = []): Observable<boolean> {
-    return this.accion(this.http.post<DetalleLote>(`${this.api}/${loteId}/aprobar`, this.conEvidencia(version, evidencia)));
+  /** Aplica todas las sugerencias de confianza alta (pares seguros, duplicados, diferencias temporales…). */
+  resolverAutomatico(loteId: string, version: number): Observable<ResolucionAutomatica | null> {
+    let resultado: ResolucionAutomatica | null = null;
+    const pedido = this.http
+      .post<DetalleLote & { resolucion: ResolucionAutomatica }>(`${this.api}/${loteId}/sugerencias/aplicar`, { version })
+      .pipe(tap((d) => (resultado = d.resolucion)));
+    return this.accion(pedido).pipe(map((ok) => (ok ? resultado : null)));
   }
 
   anular(loteId: string, motivo: string): Observable<boolean> {
@@ -253,13 +244,6 @@ export class LotesStore {
       next: (blob) => this.conciliacionService.descargar({ blob, nombre }),
       error: () => this.error.set({ codigo: 'DESCARGA', mensaje: 'No se pudo descargar el archivo.', errores: [] }),
     });
-  }
-
-  private conEvidencia(version: number, evidencia: File[]): FormData {
-    const datos = new FormData();
-    datos.append('version', String(version));
-    for (const archivo of evidencia) datos.append('evidencia', archivo);
-    return datos;
   }
 
   private accion(pedido: Observable<DetalleLote>, error: WritableSignal<ErrorApi | null> = this.error): Observable<boolean> {

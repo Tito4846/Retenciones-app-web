@@ -24,6 +24,7 @@ export const ESTADO_FILA: Record<EstadoFila, { texto: string; clase: string; pun
 /** Si la partida necesita un archivo que la respalde (ajustes, errores de carga, diferencias de importe). */
 export function pideRespaldo(p: Partida, catalogo: Catalogo | null): boolean {
   if (p.estado === CONCILIADO || p.excluida) return false;
+  if (esRedondeo(p, catalogo)) return false;
   return !!catalogo && (catalogo.codigos_con_respaldo.includes(p.codigo) || catalogo.justificaciones_con_respaldo.includes(p.justificacion));
 }
 
@@ -54,23 +55,12 @@ export function contarSinCompletar(partidas: Partida[], adjuntos: Adjunto[], cat
   return partidas.filter((p) => sinCompletar(estadoFila(p, catalogo, general))).length;
 }
 
-export interface EstadoAprobacion {
-  /** Diferencia neta en centavos (ARCA − Mayor con ajustes). */
-  neta: number;
-  sinCompletar: number;
-  /** Quien mira preparó el lote: nunca lo aprueba. */
-  autor: boolean;
-  /** Lo que traba el servidor (versión inválida, no cuadra). */
-  trabas: string[];
-}
-
-/** Por qué no se puede aprobar (vacío = se puede). Es lo que dice el tooltip del botón. */
-export function motivosSinAprobar(e: EstadoAprobacion, pesos: (v: number) => string): string[] {
-  const motivos: string[] = [];
-  if (e.autor) motivos.push('No podés aprobar un lote que preparaste vos.');
-  if (e.neta !== 0) motivos.push(`La diferencia neta es ${pesos(e.neta / 100)}: tiene que quedar en $ 0,00.`);
-  if (e.sinCompletar > 0) motivos.push(`${e.sinCompletar === 1 ? 'Queda 1 excepción' : `Quedan ${e.sinCompletar} excepciones`} sin completar.`);
-  return [...motivos, ...e.trabas];
+/** Diferencia de importe de hasta el redondeo del servidor ($ 1): no pide comprobante. */
+export function esRedondeo(p: Partida, catalogo: Catalogo | null): boolean {
+  const maximo = centavos(catalogo?.redondeo_maximo);
+  if (p.codigo !== 'D01' || !maximo || p.importe_fisco === null || p.importe_erp === null) return false;
+  const diferencia = Math.abs(centavos(p.importe_fisco) - centavos(p.importe_erp));
+  return diferencia > 0 && diferencia <= maximo;
 }
 
 /** Porcentaje resuelto de las excepciones, 0 a 100. Sin excepciones = 100. */

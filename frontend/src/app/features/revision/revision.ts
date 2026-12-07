@@ -11,14 +11,14 @@ import { GestorLote } from './gestor-lote';
 import { HistorialLote } from './historial-lote';
 import { MarcadorCruce } from './marcador-cruce';
 import { SeguimientoLote } from './seguimiento-lote';
-import { contarSinCompletar, motivosSinAprobar } from './revision.reglas';
-import { centavos, ESTADOS, nombreEmpresa, periodo, Permisos, pesos, tieneNombre } from './revision.util';
+import { contarSinCompletar } from './revision.reglas';
+import { abierto, centavos, ESTADOS, nombreEmpresa, periodo, Permisos, pesos, tieneNombre } from './revision.util';
 import { VersionesLote } from './versiones-lote';
 
 /**
- * Verificación y aprobación: bandeja a la izquierda, lote a la derecha. Cada
- * excepción se ajusta, descarta o respalda en su fila; el Excel queda para los
- * cambios en bloque. Las reglas (colores, trabas, avance) están en revision.reglas.
+ * Lotes: bandeja a la izquierda, lote a la derecha. Cada excepción se ajusta,
+ * descarta o respalda en su fila (o la app resuelve sola las seguras) y el lote
+ * se cierra con «Confirmar». Las reglas (colores, avance) están en revision.reglas.
  */
 @Component({
   selector: 'app-revision',
@@ -50,20 +50,12 @@ export class RevisionPantalla {
   }
   protected readonly permisos = computed<Permisos>(() => {
     const lote = this.d()?.lote;
-    const yo = this.sesion.usuario()?.id ?? '';
-    const supervisor = this.sesion.esSupervisor();
-    const prepara = !!lote && (lote.estado === 'borrador' || lote.estado === 'rechazado') && this.sesion.puedePreparar();
-    const revisar = lote?.estado === 'en_revision' && supervisor && lote.checker_id === yo;
-    const abierto = !!lote && lote.estado !== 'aprobado' && lote.estado !== 'anulado';
-    const autor = !!lote && lote.autores.includes(yo);
+    const trabaja = !!lote && abierto(lote.estado) && this.sesion.puedePreparar();
     return {
-      editar: prepara || revisar,
-      tomar: lote?.estado === 'pendiente' && supervisor && !autor,
-      reasignar: lote?.estado === 'en_revision' && supervisor && lote.checker_id !== yo && !autor,
-      revisar,
-      autor: abierto && supervisor && autor,
-      anular: !!lote && ['borrador', 'pendiente', 'rechazado'].includes(lote.estado) && this.sesion.puedePreparar(),
-      eliminar: !abierto && !!lote && supervisor && !!this.store.catalogo()?.eliminar_cerrados,
+      editar: trabaja,
+      confirmar: trabaja,
+      anular: trabaja,
+      eliminar: !!lote && !abierto(lote.estado) && this.sesion.esSupervisor() && !!this.store.catalogo()?.eliminar_cerrados,
     };
   });
 
@@ -80,22 +72,10 @@ export class RevisionPantalla {
 
   protected readonly ultimoRechazo = computed(() => [...(this.d()?.decisiones ?? [])].reverse().find((x) => x.tipo === 'rechazo') ?? null);
 
-  protected readonly trabasEnviar = computed(() => (this.d()?.compuertas.enviar ?? []).map((e) => e.mensaje));
-  /**
-   * Poka-yoke del cierre: además de lo que traba el servidor, no se aprueba con
-   * diferencia neta ni con excepciones sin completar, ni lo que uno mismo preparó.
-   */
-  protected readonly trabasAprobar = computed(() =>
-    motivosSinAprobar(
-      {
-        neta: this.totales().neta,
-        sinCompletar: this.pendientes(),
-        autor: this.permisos().autor,
-        trabas: (this.d()?.compuertas.aprobar ?? []).map((e) => e.mensaje),
-      },
-      pesos,
-    ),
-  );
+  /** Lo único que frena «Confirmar»: lo que traba el servidor (versión inválida, no cuadra con las fuentes). */
+  protected readonly trabasConfirmar = computed(() => (this.d()?.compuertas.aprobar ?? []).map((e) => e.mensaje));
+  /** Cuántas excepciones siguen sin completar: si hay, se ofrece «Resolver automáticamente». */
+  protected readonly sinCompletar = computed(() => this.pendientes());
 
   /** Sin el lote borrado en la dirección: al recargar intentaría abrirlo. */
   protected alEliminar(): void {

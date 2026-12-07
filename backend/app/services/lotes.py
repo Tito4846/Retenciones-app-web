@@ -27,6 +27,7 @@ import os
 import sqlite3
 import stat
 import uuid
+from collections import Counter
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -34,12 +35,15 @@ from app.core.config import settings
 from app.core.db import directorio_archivos, transaccion
 from app.core.usuarios import Usuario
 from app.services import auditoria, excel_lote, exportador
+from app.services import clasificador as C
 from app.services import partidas as P
 from app.services import validacion_excel as V
 from app.services.auditoria import ahora_utc
 
 ESTADOS = ("borrador", "pendiente", "en_revision", "rechazado", "aprobado", "anulado")
 EDITABLES = ("borrador", "rechazado")
+# Sin circuito de aprobación: mientras no se confirma ni se anula, el lote se trabaja y se confirma.
+ABIERTOS = ("borrador", "pendiente", "en_revision", "rechazado")
 ORIGENES_OBSERVACION = ("nuestro", "cliente", "arca")
 
 CONTROLES = {
@@ -206,11 +210,9 @@ def _exigir_maker(usuario: Usuario) -> None:
 
 
 def _exigir_edicion(lote: dict, usuario: Usuario) -> None:
-    """Quién corrige ahora: el que prepara mientras está abierto, o el supervisor que lo revisa."""
-    if lote["estado"] == "en_revision":
-        _exigir_checker(lote, usuario)
-    else:
-        _exigir_estado(lote, *EDITABLES)
+    """Cualquiera que prepara lotes corrige uno abierto (ya no hay revisor asignado)."""
+    _exigir_maker(usuario)
+    _exigir_estado(lote, *ABIERTOS)
 
 
 def pesos(importe: str | None) -> str:
@@ -503,49 +505,160 @@ def actualizar_partida(usuario: Usuario, lote_id: str, clave: str, version: int,
         lote = _lote(c, lote_id)
         _exigir_edicion(lote, usuario)
         _exigir_version(lote, version)
-        revisando = lote["estado"] == "en_revision"
-        vigente = _version_vigente(c, lote)
-        partidas = _partidas(c, vigente["id"])
-        partida = next((p for p in partidas if p["clave"] == clave), None)
+        reemplazado = _aplicar_cambios(c, usuario, lote, {clave: nuevos})
+        detalle = _detalle(c, lote_id)
+    if reemplazado:
+        soltar_archivos(reemplazado)
+    return detalle
+
+
+def _aplicar_cambios(c: sqlite3.Connection, usuario: Usuario, lote: dict, cambios: dict[str, dict],
+                     **auditoria_extra) -> str | None:
+    """
+    Aplica {clave: cambios} a la versión vigente, todo junto. Sobre una versión
+    sellada los cambios van a una versión nueva (una sola). Devuelve el archivo
+    reemplazado que hay que soltar al terminar la transacción, si lo hay.
+    """
+    revisando = lote["estado"] == "en_revision"
+    vigente = _version_vigente(c, lote)
+    partidas = _partidas(c, vigente["id"])
+    por_clave = {p["clave"]: p for p in partidas}
+    tocadas = []
+    for clave, nuevos in cambios.items():
+        partida = por_clave.get(clave)
         if partida is None:
             raise ErrorDeLote(404, "NO_EXISTE", "La partida no existe en la versión vigente.")
         antes = {k: partida[k] for k in ("justificacion", "comentario", "importe_ajustado", "excluida")}
         despues = {**antes, **nuevos}
         if antes == despues:
-            return _detalle(c, lote_id)
+            continue
         if partida["estado"] == P.CONCILIADO and (despues["importe_ajustado"], despues["excluida"]) != (antes["importe_ajustado"], antes["excluida"]):
             raise ErrorDeLote(422, "CONCILIADA", "Una partida que concilió sola no se ajusta ni se quita.")
         if despues["excluida"] and not despues["comentario"]:
             raise ErrorDeLote(422, "MOTIVO", "Para quitar una partida contá el motivo.")
         partida.update(despues, editado_por=usuario.nombre, editado_utc=ahora_utc(),
                        editado_rol="supervisor" if usuario.tiene("supervisor") else "empleado")
-        totales = (vigente["total_libro_erp"], vigente["total_fisco"])
-        if vigente["sellada_utc"]:
-            numero = vigente["numero"] + 1
-            contenido = excel_lote.generar(_leer_version(vigente), partidas, _meta(lote, numero))
-            nueva = _insertar_version(c, lote, numero, "edicion", contenido, usuario, partidas, totales,
-                                      _validacion_generada(partidas, totales), correccion_checker=revisando)
-            if revisando:  # lo que ya tildó sigue tildado: es la misma revisión
-                c.execute("INSERT INTO control_revision SELECT lote_id, ?, control, ok, usuario_id, usuario_nombre, fecha_utc "
-                          "FROM control_revision WHERE lote_id = ? AND version_id = ?", (nueva["id"], lote_id, vigente["id"]))
-            auditoria.registrar(c, usuario, "version_generada", lote_id, nueva["id"], numero=numero, sha256=nueva["sha256"],
-                                motivo="corrección del supervisor en revisión" if revisando else "corrección después de enviar")
-            version_id = nueva["id"]
-        else:
+        tocadas.append((clave, antes, despues))
+    if not tocadas:
+        return None
+    reemplazado = None
+    totales = (vigente["total_libro_erp"], vigente["total_fisco"])
+    if vigente["sellada_utc"]:
+        numero = vigente["numero"] + 1
+        contenido = excel_lote.generar(_leer_version(vigente), partidas, _meta(lote, numero))
+        nueva = _insertar_version(c, lote, numero, "edicion", contenido, usuario, partidas, totales,
+                                  _validacion_generada(partidas, totales), correccion_checker=revisando)
+        if revisando:  # lo que ya tildó sigue tildado: es la misma revisión
+            c.execute("INSERT INTO control_revision SELECT lote_id, ?, control, ok, usuario_id, usuario_nombre, fecha_utc "
+                      "FROM control_revision WHERE lote_id = ? AND version_id = ?", (nueva["id"], lote["id"], vigente["id"]))
+        auditoria.registrar(c, usuario, "version_generada", lote["id"], nueva["id"], numero=numero, sha256=nueva["sha256"],
+                            motivo="corrección del supervisor en revisión" if revisando else "corrección después de enviar")
+        version_id = nueva["id"]
+    else:
+        for clave, _, _ in tocadas:
+            partida = por_clave[clave]
             c.execute("UPDATE partida SET justificacion = ?, comentario = ?, importe_ajustado = ?, excluida = ?, editado_por = ?, "
                       "editado_rol = ?, editado_utc = ? WHERE version_id = ? AND clave = ?",
                       (partida["justificacion"], partida["comentario"], partida["importe_ajustado"], partida["excluida"],
                        partida["editado_por"], partida["editado_rol"], partida["editado_utc"], vigente["id"], clave))
-            contenido = excel_lote.generar(_leer_version(vigente), partidas, _meta(lote, vigente["numero"]))
-            c.execute("UPDATE lote_version SET sha256 = ?, resumen_json = ? WHERE id = ?",
-                      (_guardar_archivo(contenido, ".xlsx"), json.dumps(P.resumen(partidas)), vigente["id"]))
-            version_id = vigente["id"]
-            reemplazado = vigente["sha256"]
-        auditoria.registrar(c, usuario, "partida_actualizada", lote_id, version_id, clave=clave, antes=antes, despues=despues)
+        contenido = excel_lote.generar(_leer_version(vigente), partidas, _meta(lote, vigente["numero"]))
+        c.execute("UPDATE lote_version SET sha256 = ?, resumen_json = ? WHERE id = ?",
+                  (_guardar_archivo(contenido, ".xlsx"), json.dumps(P.resumen(partidas)), vigente["id"]))
+        version_id = vigente["id"]
+        reemplazado = vigente["sha256"]
+    for clave, antes, despues in tocadas:
+        auditoria.registrar(c, usuario, "partida_actualizada", lote["id"], version_id, clave=clave, antes=antes, despues=despues,
+                            **auditoria_extra)
+    return reemplazado
+
+
+# Resolución automática: solo lo que no admite duda.
+
+def _resolucion_automatica(p: dict) -> dict | None:
+    """
+    Los cambios con que la app acepta sola un par ya emparejado, o None si lo
+    tiene que mirar una persona (ver `clasificador.resolucion_segura`).
+    """
+    return C.resolucion_segura(p)
+
+
+def _vecinas(c: sqlite3.Connection, lote: dict) -> list[dict]:
+    """Las faltantes (N01/N02) de los lotes de la misma empresa en el período anterior y el siguiente."""
+    periodos = C.periodos_vecinos(lote["periodo"] or "")
+    if not periodos:
+        return []
+    filas = c.execute(
+        "SELECT p.*, l.periodo AS _periodo FROM lote l JOIN lote_version v ON v.lote_id = l.id AND v.numero = l.version_vigente "
+        "JOIN partida p ON p.version_id = v.id WHERE l.id <> ? AND l.estado <> 'anulado' AND l.periodo IN (?, ?) "
+        "AND ((? <> '' AND l.cuit_empresa = ?) OR (? = '' AND l.empresa = ?)) AND p.codigo IN ('N01', 'N02') AND p.excluida = 0",
+        (lote["id"], *periodos, lote["cuit_empresa"], lote["cuit_empresa"], lote["cuit_empresa"], lote["empresa"])).fetchall()
+    return [dict(f) for f in filas]
+
+
+def _diagnosticar(c: sqlite3.Connection, lote: dict, partidas: list[dict]) -> dict[str, dict]:
+    """Pone en cada partida el diagnóstico del clasificador (None en las conciliadas) y lo devuelve por clave."""
+    if partidas and "adjuntos" not in partidas[0]:  # el certificado adjunto cuenta (regla 1d)
+        con_adjunto = Counter(a["clave_partida"] for a in _adjuntos(c, lote["id"]) if a["clave_partida"])
+        for p in partidas:
+            p["adjuntos"] = con_adjunto.get(p["clave"], 0)
+    diagnosticos = C.clasificar(partidas, _vecinas(c, lote))
+    for p in partidas:
+        p.update(diagnosticos.get(p["clave"]) or dict.fromkeys(C.CAMPOS))
+    return diagnosticos
+
+
+def _cambios_de_alta_confianza(p: dict, d: dict | None) -> dict | None:
+    """Lo que se aplica solo al «Resolver sugerencias de alta confianza»: nunca lo que ya tocó una persona."""
+    if d is None or d["confianza"] != "ALTA" or not C._abierta(p):
+        return None
+    if p["codigo"] in ("N01", "N02"):
+        return C.cambios(p, d)
+    return _resolucion_automatica(p)
+
+
+def aplicar_sugerencia(usuario: Usuario, lote_id: str, clave: str, version: int) -> dict:
+    """Ejecuta la acción sugerida para una partida (lo que dice el botón de la fila)."""
+    with transaccion() as c:
+        lote = _lote(c, lote_id)
+        _exigir_edicion(lote, usuario)
+        _exigir_version(lote, version)
+        partidas = _partidas(c, _version_vigente(c, lote)["id"])
+        d = _diagnosticar(c, lote, partidas).get(clave)
+        partida = next((p for p in partidas if p["clave"] == clave), None)
+        if partida is None:
+            raise ErrorDeLote(404, "NO_EXISTE", "La partida no existe en la versión vigente.")
+        cambios = C.cambios(partida, d) if d else None
+        if not cambios:
+            raise ErrorDeLote(422, "SIN_SUGERENCIA", "Esta partida no tiene una acción automática: revisala a mano.")
+        reemplazado = _aplicar_cambios(c, usuario, lote, {clave: cambios}, sugerencia=d["accion_sugerida"],
+                                       confianza=d["confianza"])
         detalle = _detalle(c, lote_id)
-    if not vigente["sellada_utc"]:
+    if reemplazado:
         soltar_archivos(reemplazado)
     return detalle
+
+
+def resolver_automatico(usuario: Usuario, lote_id: str, version: int) -> dict:
+    """
+    Aplica en una sola versión las sugerencias de confianza ALTA (pares seguros,
+    duplicados, diferencias temporales, faltantes con certificado) y devuelve el
+    lote con cuántas resolvió.
+    """
+    with transaccion() as c:
+        lote = _lote(c, lote_id)
+        _exigir_edicion(lote, usuario)
+        _exigir_version(lote, version)
+        partidas = _partidas(c, _version_vigente(c, lote)["id"])
+        diagnosticos = _diagnosticar(c, lote, partidas)
+        cambios = {p["clave"]: r for p in partidas if (r := _cambios_de_alta_confianza(p, diagnosticos.get(p["clave"])))}
+        reemplazado = _aplicar_cambios(c, usuario, lote, cambios, automatico=True)
+        if cambios:
+            auditoria.registrar(c, usuario, "resuelto_automatico", lote_id, None, partidas=len(cambios))
+        detalle = _detalle(c, lote_id)
+    if reemplazado:
+        soltar_archivos(reemplazado)
+    excepciones = [p for p in partidas if p["estado"] != P.CONCILIADO and not p["excluida"]]
+    return {**detalle, "resolucion": {"resueltas": len(cambios), "quedan": len(excepciones) - len(cambios)}}
 
 
 # Adjuntos
@@ -809,13 +922,39 @@ def aprobar(usuario: Usuario, lote_id: str, version: int, evidencia: list[tuple[
         return _detalle(c, lote_id)
 
 
+def confirmar(usuario: Usuario, lote_id: str, version: int) -> dict:
+    """
+    Cierra el lote en un paso: sin envío ni revisor. Lo que quede sin resolver no
+    frena (se avisa en pantalla antes de confirmar) pero queda en la auditoría.
+    """
+    _exigir_maker(usuario)
+    with transaccion() as c:
+        lote = _lote(c, lote_id)
+        _exigir_estado(lote, *ABIERTOS)
+        _exigir_version(lote, version)
+        faltas = compuertas(c, lote)
+        if faltas:
+            raise _conflicto("Todavía no se puede confirmar.", "COMPUERTA", faltas)
+        abiertos = [e["mensaje"] for e in pendientes(c, lote)]
+        vigente = _version_vigente(c, lote)
+        _sellar(c, vigente)
+        _decision(c, lote, vigente["id"], "aprobacion", "", usuario)
+        sello = _hash_aprobado(c, lote, vigente)
+        ahora = ahora_utc()
+        c.execute("UPDATE lote SET estado = 'aprobado', checker_id = ?, checker_nombre = ?, hash_aprobado = ?, aprobado_utc = ?, "
+                  "actualizado_utc = ? WHERE id = ?", (usuario.id, usuario.nombre, sello, ahora, ahora, lote_id))
+        auditoria.registrar(c, usuario, "confirmado", lote_id, vigente["id"], numero=vigente["numero"], hash_aprobado=sello,
+                            pendientes=abiertos)
+        return _detalle(c, lote_id)
+
+
 def anular(usuario: Usuario, lote_id: str, motivo: str) -> dict:
     _exigir_rol(usuario, "empleado", "supervisor")
     if len(motivo.strip()) < MOTIVO_MINIMO:
         raise ErrorDeLote(422, "MOTIVO", f"Contá por qué se anula (al menos {MOTIVO_MINIMO} caracteres).")
     with transaccion() as c:
         lote = _lote(c, lote_id)
-        _exigir_estado(lote, "borrador", "pendiente", "rechazado")
+        _exigir_estado(lote, *ABIERTOS)
         _decision(c, lote, None, "anulacion", motivo.strip(), usuario)
         c.execute("UPDATE lote SET estado = 'anulado', actualizado_utc = ? WHERE id = ?", (ahora_utc(), lote_id))
         auditoria.registrar(c, usuario, "anulado", lote_id, None, motivo=motivo.strip())
@@ -938,6 +1077,7 @@ def _detalle(c: sqlite3.Connection, lote_id: str) -> dict:
     for p in partidas:
         p["adjuntos"] = con_adjunto.get(p["clave"], 0)
         p["faltas"] = [m for _, m in V.requisitos(p)]
+    _diagnosticar(c, lote, partidas)
     controles = {}
     if vigente:
         controles = {f["control"]: {"ok": bool(f["ok"]), "usuario": f["usuario_nombre"], "fecha": f["fecha_utc"]}
@@ -1088,6 +1228,8 @@ def marcar_leida(usuario: Usuario, notificacion_id: str) -> None:
 
 def catalogo() -> dict:
     return {
+        "redondeo_maximo": str(C.tolerancia_auto_conciliar()),
+        "acciones_sugeridas": list(C.ACCIONES), "confianzas": list(C.CONFIANZAS),
         "estados_partida": list(P.ESTADOS), "codigos": P.CODIGOS, "flags": P.FLAGS, "justificaciones": P.JUSTIFICACIONES,
         "justificaciones_con_respaldo": list(P.JUSTIFICACIONES_CON_RESPALDO), "codigos_con_respaldo": list(P.CODIGOS_CON_RESPALDO),
         "controles": CONTROLES, "exportaciones": {k: v[0] for k, v in EXPORTACIONES.items()},

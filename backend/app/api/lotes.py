@@ -87,6 +87,10 @@ class Anulacion(BaseModel):
     motivo: str
 
 
+class Confirmacion(BaseModel):
+    version: int
+
+
 class PedidoExportacion(BaseModel):
     tipo: str
 
@@ -221,6 +225,28 @@ def rechazar(usuario: UsuarioActual, lote_id: str, datos: Rechazo) -> dict:
 @por_lote.post("/lotes/{lote_id}/aprobar")
 async def aprobar(usuario: UsuarioActual, lote_id: str, version: Annotated[int, Form()], evidencia: Evidencia = []) -> dict:  # noqa: B006
     return lotes.aprobar(usuario, lote_id, version, await _leer(evidencia))
+
+
+@por_lote.post("/lotes/{lote_id}/confirmar")
+def confirmar(usuario: UsuarioActual, lote_id: str, datos: Confirmacion) -> dict:
+    return lotes.confirmar(usuario, lote_id, datos.version)
+
+
+@por_lote.post("/lotes/{lote_id}/resolver-automatico")
+def resolver_automatico(usuario: UsuarioActual, lote_id: str, datos: Confirmacion) -> dict:
+    return lotes.resolver_automatico(usuario, lote_id, datos.version)
+
+
+@por_lote.post("/lotes/{lote_id}/partidas/{clave}/aplicar-sugerencia")
+def aplicar_sugerencia(usuario: UsuarioActual, lote_id: str, clave: str, datos: Confirmacion) -> dict:
+    """Ejecuta la `accion_sugerida` del clasificador para una partida."""
+    return lotes.aplicar_sugerencia(usuario, lote_id, clave, datos.version)
+
+
+@por_lote.post("/lotes/{lote_id}/sugerencias/aplicar")
+def aplicar_sugerencias(usuario: UsuarioActual, lote_id: str, datos: Confirmacion) -> dict:
+    """Aplica todas las sugerencias de confianza ALTA (lo mismo que /resolver-automatico)."""
+    return lotes.resolver_automatico(usuario, lote_id, datos.version)
 
 
 @por_lote.post("/lotes/{lote_id}/anular")

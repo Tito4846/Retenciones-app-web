@@ -62,6 +62,15 @@ JUSTIFICACIONES_CON_RESPALDO = ("ajuste", "error_carga")
 # Y estos códigos también: son ajustes manuales o diferencias de importe.
 CODIGOS_CON_RESPALDO = ("D01", "P04")
 
+# Lo que la app resuelve sola («Resolver automáticamente»): pares sin diferencia de importe…
+AUTO_ACEPTABLES = {
+    "P01": "Coinciden importe y fecha con ARCA: se acepta como el mismo agente (resuelto automáticamente).",
+    "P03": "Mismo importe que ARCA con la fecha fuera de la tolerancia: se acepta (resuelto automáticamente).",
+    "P04": "Emparejada a mano, sin diferencia de importe: se acepta (resuelto automáticamente).",
+}
+# …y diferencias de importe menores (redondeo, TOLERANCIA_AUTO_CONCILIAR): no piden comprobante.
+REDONDEO_MAXIMO = Decimal(str(settings.TOLERANCIA_AUTO_CONCILIAR)).quantize(Decimal("0.01"))
+
 # Las columnas que el analista no puede tocar (entran en el hash de la fila).
 CAMPOS_BLOQUEADOS = ("clave", "estado", "codigo", "criterio", "cuit", "razon_social", "impuesto", "certificado",
                      "documento_erp", "fecha_fisco", "fecha_erp", "importe_fisco", "importe_erp", "diferencia")

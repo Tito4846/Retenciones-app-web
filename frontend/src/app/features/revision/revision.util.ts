@@ -12,12 +12,14 @@ export function nombreEmpresa(empresa: string | null | undefined, cuit: string |
   return tieneNombre(empresa) ? (empresa ?? '').trim() : formatearCuit(cuit) || 'Sin CUIT';
 }
 
+/** Sin circuito de aprobación: un lote está por confirmar, confirmado o anulado (los estados viejos cuentan como abiertos). */
+const POR_CONFIRMAR = { titulo: 'Por confirmar', clase: 'bg-amber-50 text-amber-800 ring-amber-200', punto: 'bg-amber-500' };
 export const ESTADOS: Record<EstadoLote, { titulo: string; clase: string; punto: string }> = {
-  borrador: { titulo: 'En preparación', clase: 'bg-slate-100 text-slate-700 ring-slate-200', punto: 'bg-slate-400' },
-  pendiente: { titulo: 'Pendiente', clase: 'bg-amber-50 text-amber-800 ring-amber-200', punto: 'bg-amber-500' },
-  en_revision: { titulo: 'En revisión', clase: 'bg-brand-50 text-brand-700 ring-brand-100', punto: 'bg-brand-600' },
-  rechazado: { titulo: 'Devuelto', clase: 'bg-red-50 text-red-700 ring-red-200', punto: 'bg-red-500' },
-  aprobado: { titulo: 'Aprobado', clase: 'bg-emerald-50 text-emerald-700 ring-emerald-200', punto: 'bg-emerald-500' },
+  borrador: POR_CONFIRMAR,
+  pendiente: POR_CONFIRMAR,
+  en_revision: POR_CONFIRMAR,
+  rechazado: POR_CONFIRMAR,
+  aprobado: { titulo: 'Confirmado', clase: 'bg-emerald-50 text-emerald-700 ring-emerald-200', punto: 'bg-emerald-500' },
   anulado: { titulo: 'Anulado', clase: 'bg-zinc-100 text-zinc-500 ring-zinc-200 line-through', punto: 'bg-zinc-400' },
 };
 
@@ -30,14 +32,15 @@ export const ORIGEN_VERSION: Record<string, string> = {
   migrado: 'Bandeja anterior',
 };
 
-/** Qué puede hacer quien mira el lote, según su rol y el estado. */
+/** Si el lote todavía se trabaja (no está confirmado ni anulado). */
+export function abierto(estado: EstadoLote): boolean {
+  return estado !== 'aprobado' && estado !== 'anulado';
+}
+
+/** Qué puede hacer quien mira el lote: mientras está abierto, quien prepara lotes lo corrige, confirma o anula. */
 export interface Permisos {
   editar: boolean;
-  tomar: boolean;
-  reasignar: boolean;
-  revisar: boolean;
-  /** Supervisor que preparó el lote: lo ve, pero no lo puede aprobar. */
-  autor: boolean;
+  confirmar: boolean;
   anular: boolean;
   /** Borrar del todo un lote cerrado: lo habilita el servidor, para probar. */
   eliminar: boolean;

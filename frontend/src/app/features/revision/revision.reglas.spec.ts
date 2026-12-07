@@ -1,6 +1,6 @@
 import { Catalogo, Partida } from '../../core/models/lote.models';
-import { contarSinCompletar, estadoFila, leerImporte, motivosSinAprobar, progreso } from './revision.reglas';
-import { CONCILIADO, pesos } from './revision.util';
+import { contarSinCompletar, esRedondeo, estadoFila, leerImporte, progreso } from './revision.reglas';
+import { CONCILIADO } from './revision.util';
 
 const CATALOGO = { codigos_con_respaldo: ['D01', 'P04'], justificaciones_con_respaldo: ['ajuste', 'error_carga'] } as Catalogo;
 
@@ -37,18 +37,19 @@ describe('estadoFila', () => {
   });
 });
 
-describe('motivosSinAprobar', () => {
-  const base = { neta: 0, sinCompletar: 0, autor: false, trabas: [] };
+describe('esRedondeo', () => {
+  const conRedondeo = { ...CATALOGO, redondeo_maximo: '1.00' } as Catalogo;
 
-  it('se puede aprobar con diferencia cero y todo completo', () => {
-    expect(motivosSinAprobar(base, pesos)).toEqual([]);
+  it('una diferencia de importe de hasta $ 1 es redondeo y no pide comprobante', () => {
+    const redondeo = partida({ importe_erp: '99.40', justificacion: 'aceptada', comentario: 'Redondeo' });
+    expect(esRedondeo(redondeo, conRedondeo)).toBe(true);
+    expect(estadoFila(redondeo, conRedondeo)).toBe('resuelta');
   });
 
-  it('traba por diferencia neta, por excepciones y por autoría', () => {
-    const motivos = motivosSinAprobar({ neta: 1500, sinCompletar: 2, autor: true, trabas: ['No cuadra'] }, pesos);
-    expect(motivos).toHaveLength(4);
-    expect(motivos[1]).toContain('15,00');
-    expect(motivos[2]).toContain('2 excepciones');
+  it('más de $ 1, otro código o sin dato del servidor: no', () => {
+    expect(esRedondeo(partida({ importe_erp: '98.99' }), conRedondeo)).toBe(false);
+    expect(esRedondeo(partida({ codigo: 'P04', importe_erp: '99.40' }), conRedondeo)).toBe(false);
+    expect(esRedondeo(partida({ importe_erp: '99.40' }), CATALOGO)).toBe(false);
   });
 });
 

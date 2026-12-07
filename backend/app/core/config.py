@@ -16,6 +16,9 @@ class Settings(BaseSettings):
     # del asiento en Xubio. El asiento suele cargarse con la fecha del cobro,
     # que puede caer unos dias despues de la fecha del certificado.
     TOLERANCIA_DIAS: int = 5
+    # Diferencia de importe (en pesos) de un par del mismo agente que el
+    # clasificador acepta solo, tomando el importe de ARCA (AUTO_CONCILIAR).
+    TOLERANCIA_AUTO_CONCILIAR: float = 5.00
 
     # Membrete del papel de trabajo.
     EMPRESA: str = ""

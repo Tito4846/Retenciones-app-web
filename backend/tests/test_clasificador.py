@@ -1,0 +1,194 @@
+"""Clasificador de excepciones: una prueba por regla de la cascada, y las acciones desde la API."""
+
+import pytest
+
+from app.core.db import transaccion
+from app.services import clasificador as C
+from app.services import lotes
+from app.services import partidas as P
+from tests.test_api import _subir, cliente
+from tests.test_lotes import ANA, _lote, datos_temporales  # noqa: F401 (base de datos temporal por prueba)
+
+
+def _p(clave: str, codigo: str, **extra) -> dict:
+    base = {"clave": clave, "codigo": codigo, "estado": {"N01": P.NO_EN_ERP, "N02": P.NO_EN_FISCO, "D01": P.DIFERENCIA,
+                                                          "": P.CONCILIADO}.get(codigo, P.PENDIENTE),
+            "cuit": "30-71234567-8", "razon_social": "PROVEEDOR SRL", "impuesto": "IVA", "certificado": "",
+            "documento_erp": "", "fecha_fisco": None, "fecha_erp": None, "importe_fisco": None, "importe_erp": None,
+            "flags": [], "justificacion": "", "comentario": "", "excluida": 0, "importe_ajustado": None, "adjuntos": 0,
+            "orden": 1}
+    return {**base, **extra}
+
+
+def _mayor(clave, importe, fecha="2026-10-10", **extra):
+    return _p(clave, "N02", importe_erp=importe, fecha_erp=fecha, **extra)
+
+
+def _arca(clave, importe, fecha="2026-10-10", **extra):
+    return _p(clave, "N01", importe_fisco=importe, fecha_fisco=fecha, **extra)
+
+
+def _diag(partidas, vecinas=()):
+    return C.clasificar(partidas, vecinas)
+
+
+def test_conciliadas_no_tienen_diagnostico():
+    assert _diag([_p("a", "", importe_fisco="10.00", importe_erp="10.00")]) == {}
+
+
+def test_duplicado_interno_marca_solo_el_segundo():
+    d = _diag([_mayor("a", "100.00", orden=1), _mayor("b", "100.03", "2026-10-12", orden=2)])
+    assert (d["b"]["accion_sugerida"], d["b"]["confianza"], d["b"]["referencia"]) == ("ANULAR_INTERNO", "ALTA", "a")
+    assert d["a"]["accion_sugerida"] != "ANULAR_INTERNO"
+
+
+def test_duplicado_contra_un_asiento_conciliado():
+    par = _p("par", "", importe_fisco="100.00", importe_erp="100.00", fecha_erp="2026-10-10")
+    d = _diag([par, _mayor("b", "100.00", "2026-10-11", orden=2)])
+    assert d["b"]["accion_sugerida"] == "ANULAR_INTERNO"
+
+
+@pytest.mark.parametrize("importe,fecha", [("100.10", "2026-10-11"), ("100.00", "2026-10-14")])
+def test_no_es_duplicado_fuera_de_las_tolerancias(importe, fecha):
+    d = _diag([_mayor("a", "100.00", orden=1), _mayor("b", importe, fecha, orden=2)])
+    assert d["b"]["accion_sugerida"] != "ANULAR_INTERNO"
+
+
+def test_falta_en_arca_que_arca_informa_el_periodo_siguiente():
+    vecina = {**_arca("x", "99.50"), "_periodo": "2026-11"}
+    d = _diag([_mayor("a", "100.00")], [vecina])
+    assert (d["a"]["accion_sugerida"], d["a"]["confianza"]) == ("DIFERIR_PERIODO", "ALTA")
+    assert "2026-11" in d["a"]["detalle_diagnostico"]
+
+
+def test_falta_en_arca_bajo_otro_impuesto():
+    d = _diag([_mayor("a", "100.00", impuesto="IVA"), _arca("b", "100.40", "2026-10-20", impuesto="Ganancias")])
+    assert (d["a"]["accion_sugerida"], d["a"]["confianza"], d["a"]["referencia"]) == ("RECLASIFICAR_IMPUESTO", "MEDIA", "b")
+    assert d["b"]["accion_sugerida"] == "RECLASIFICAR_IMPUESTO"
+
+
+def test_falta_en_arca_con_certificado_adjunto_y_sin_nada():
+    assert _diag([_mayor("a", "100.00", adjuntos=1)])["a"]["confianza"] == "ALTA"
+    sola = _diag([_mayor("a", "100.00")])["a"]
+    assert (sola["motivo_detectado"], sola["accion_sugerida"], sola["confianza"]) == (
+        "Falta en ARCA y sin respaldo", "RECLAMAR_AGENTE", "BAJA")
+
+
+def test_falta_en_el_mayor_que_esta_en_el_mayor_del_periodo_anterior():
+    vecina = {**_mayor("x", "100.00"), "_periodo": "2026-09"}
+    d = _diag([_arca("a", "100.00")], [vecina])
+    assert (d["a"]["accion_sugerida"], d["a"]["confianza"]) == ("DIFERIR_PERIODO", "ALTA")
+    sola = _diag([_arca("a", "100.00")])["a"]
+    assert (sola["motivo_detectado"], sola["accion_sugerida"], sola["confianza"]) == (
+        "Falta en el Mayor", "GENERAR_ASIENTO", "MEDIA")
+
+
+def test_vecina_de_otro_agente_no_cuenta():
+    vecina = {**_mayor("x", "100.00", cuit="20-12345678-9"), "_periodo": "2026-09"}
+    assert _diag([_arca("a", "100.00")], [vecina])["a"]["accion_sugerida"] == "GENERAR_ASIENTO"
+
+
+def test_diferencia_de_importe_hasta_la_tolerancia(monkeypatch):
+    chica = _p("a", "D01", importe_fisco="100.00", importe_erp="96.00")
+    grande = _p("b", "D01", importe_fisco="100.00", importe_erp="90.00")
+    d = _diag([chica, grande])
+    assert (d["a"]["accion_sugerida"], d["a"]["confianza"]) == ("AUTO_CONCILIAR", "ALTA")
+    assert (d["b"]["accion_sugerida"], d["b"]["confianza"]) == ("REVISAR_MANUAL", "MEDIA")
+    # Configurable.
+    monkeypatch.setattr(C.settings, "TOLERANCIA_AUTO_CONCILIAR", 3.0)
+    assert _diag([chica])["a"]["accion_sugerida"] == "REVISAR_MANUAL"
+
+
+def test_dos_faltantes_del_mismo_agente_con_otro_importe():
+    d = _diag([_arca("a", "100.00", "2026-10-10"), _mayor("b", "130.00", "2026-10-12")])
+    assert (d["a"]["motivo_detectado"], d["a"]["accion_sugerida"]) == ("Diferencia de importe", "REVISAR_MANUAL")
+
+
+def test_mismo_importe_y_fecha_con_otra_cuit():
+    d = _diag([_arca("a", "555.55", "2026-10-03"), _mayor("b", "555.55", "2026-10-03", cuit="30-50000000-1")])
+    assert d["a"]["motivo_detectado"] == "Posible CUIT distinto / Grupo económico"
+    assert (d["a"]["accion_sugerida"], d["a"]["confianza"]) == ("REVISAR_MANUAL", "MEDIA")
+
+
+def test_par_con_cuit_distinta_y_par_dudoso():
+    assert _diag([_p("a", "P02", importe_fisco="1.00", importe_erp="1.00")])["a"]["accion_sugerida"] == "REVISAR_MANUAL"
+    dudoso = _diag([_p("a", "P03", importe_fisco="1.00", importe_erp="1.00", flags=["CUIT_INV"])])["a"]
+    assert (dudoso["accion_sugerida"], dudoso["confianza"]) == ("AUTO_CONCILIAR", "MEDIA")
+
+
+def test_cambios_de_cada_accion():
+    p = _arca("a", "100.00")
+    asiento = C.cambios(p, C.clasificar([p])["a"])
+    assert (asiento["justificacion"], asiento["importe_ajustado"]) == ("ajuste", "100.00")
+    dup = _mayor("b", "100.00", orden=2)
+    anular = C.cambios(dup, C.clasificar([_mayor("x", "100.00"), dup])["b"])
+    assert anular["excluida"] == 1 and anular["comentario"]
+    revisar = _p("c", "D01", importe_fisco="100.00", importe_erp="50.00")
+    assert C.cambios(revisar, C.clasificar([revisar])["c"]) is None
+
+
+def test_periodos_vecinos():
+    assert C.periodos_vecinos("2026-01") == ("2025-12", "2026-02")
+    assert C.periodos_vecinos("2026-12") == ("2026-11", "2027-01")
+    assert C.periodos_vecinos("") is None
+
+
+# API
+
+def test_el_lote_trae_el_diagnostico_y_se_aplica_por_fila(ruta_arca, ruta_mayor):
+    lote = _lote(ruta_arca, ruta_mayor)
+    base = f"/api/lotes/{lote['lote']['id']}"
+    for p in lote["partidas"]:
+        if p["estado"] == P.CONCILIADO:
+            assert p["accion_sugerida"] is None
+        else:
+            assert p["accion_sugerida"] in C.ACCIONES and p["confianza"] in C.CONFIANZAS and p["detalle_diagnostico"]
+    falta = next(p for p in lote["partidas"] if p["codigo"] == "N01")
+    assert falta["accion_sugerida"] == "GENERAR_ASIENTO"
+    r = cliente.post(f"{base}/partidas/{falta['clave']}/aplicar-sugerencia", json={"version": 1}, headers=ANA)
+    assert r.status_code == 200, r.text
+    hecha = next(p for p in r.json()["partidas"] if p["clave"] == falta["clave"])
+    assert (hecha["justificacion"], hecha["importe_ajustado"]) == ("ajuste", falta["importe_fisco"])
+    assert "sugerencia aplicada" in hecha["comentario"]
+    eventos = cliente.get(f"{base}/auditoria", headers=ANA).json()
+    assert "GENERAR_ASIENTO" in str(eventos)  # queda en la auditoría qué sugerencia se aplicó
+
+
+def test_aplicar_sugerencia_de_revision_manual_se_rechaza(ruta_arca, ruta_mayor, monkeypatch):
+    lote = _lote(ruta_arca, ruta_mayor)
+    clave = next(p for p in lote["partidas"] if p["estado"] != P.CONCILIADO)["clave"]
+    manual = {"motivo_detectado": "x", "accion_sugerida": "REVISAR_MANUAL", "confianza": "MEDIA",
+              "detalle_diagnostico": "x", "referencia": None}
+    monkeypatch.setattr(lotes.C, "clasificar", lambda partidas, vecinas=(): {clave: manual})
+    r = cliente.post(f"/api/lotes/{lote['lote']['id']}/partidas/{clave}/aplicar-sugerencia", json={"version": 1}, headers=ANA)
+    assert r.status_code == 422 and "SIN_SUGERENCIA" in r.text
+
+
+def test_las_vecinas_son_las_faltantes_del_lote_de_al_lado(ruta_arca, ruta_mayor):
+    actual = _lote(ruta_arca, ruta_mayor)
+    task_id = _subir(ruta_arca, ruta_mayor).json()["task_id"]
+    vecino = cliente.post("/api/lotes", json={"task_id": task_id, "empresa": "Piccinini", "cuit_empresa": "30-71111111-1",
+                                              "periodo": "2026-09"}, headers=ANA).json()
+    with transaccion(escritura=False) as c:
+        vecinas = lotes._vecinas(c, lotes._lote(c, actual["lote"]["id"]))
+    esperadas = {p["clave"] for p in vecino["partidas"] if p["codigo"] in ("N01", "N02")}
+    assert esperadas and {v["clave"] for v in vecinas} == esperadas
+    assert {v["_periodo"] for v in vecinas} == {"2026-09"}
+
+
+def test_aplicar_las_de_alta_confianza(ruta_arca, ruta_mayor, monkeypatch):
+    lote = _lote(ruta_arca, ruta_mayor)
+    falta = next(p for p in lote["partidas"] if p["codigo"] == "N02")
+    alta = {"motivo_detectado": "Diferencia temporal", "accion_sugerida": "DIFERIR_PERIODO", "confianza": "ALTA",
+            "detalle_diagnostico": "ARCA la informa en 2026-11.", "referencia": None}
+    original = lotes.C.clasificar
+    monkeypatch.setattr(lotes.C, "clasificar", lambda partidas, vecinas=(): {**original(partidas, vecinas), falta["clave"]: alta})
+    r = cliente.post(f"/api/lotes/{lote['lote']['id']}/sugerencias/aplicar", json={"version": 1}, headers=ANA)
+    assert r.status_code == 200, r.text
+    hecha = next(p for p in r.json()["partidas"] if p["clave"] == falta["clave"])
+    assert hecha["justificacion"] == "temporal" and "2026-11" in hecha["comentario"]
+    assert r.json()["resolucion"]["resueltas"] >= 1
+    # Lo de confianza media o baja queda para la persona.
+    for p in r.json()["partidas"]:
+        if p["clave"] != falta["clave"] and p["confianza"] in ("MEDIA", "BAJA"):
+            assert p["justificacion"] == ""

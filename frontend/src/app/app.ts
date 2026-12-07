@@ -10,6 +10,16 @@ const CLAVE_MENU = 'retenciones.menu_plegado';
 /** Pantallas que arrancan con el menú plegado, para dar lugar a la tabla. */
 const VISTAS_ANCHAS = ['/revision'];
 
+function esVistaAncha(url: string): boolean {
+  const ruta = url.split(/[?#]/)[0];
+  return VISTAS_ANCHAS.some((v) => ruta.startsWith(v));
+}
+
+/** La ruta con la que se abrió la página: entrar directo a una vista ancha ya arranca plegado (sin animación). */
+function rutaInicial(): string {
+  return typeof location !== 'undefined' ? location.pathname : '';
+}
+
 function leerPlegada(): boolean {
   try {
     return typeof localStorage !== 'undefined' && localStorage.getItem(CLAVE_MENU) === '1';
@@ -30,18 +40,18 @@ export class App {
   protected readonly sesion = inject(SesionService);
 
   /** Menú plegado (solo íconos). Se recuerda en este navegador. */
-  protected readonly plegada = signal(leerPlegada());
+  protected readonly plegada = signal(leerPlegada() || esVistaAncha(rutaInicial()));
 
   constructor() {
     // Al entrar a una vista ancha el menú se pliega; al salir vuelve a como lo dejó la persona.
-    let enVistaAncha = false;
+    let enVistaAncha = esVistaAncha(rutaInicial());
     inject(Router)
       .events.pipe(
         filter((e): e is NavigationEnd => e instanceof NavigationEnd),
         takeUntilDestroyed(),
       )
       .subscribe((e) => {
-        const ancha = VISTAS_ANCHAS.some((v) => e.urlAfterRedirects.split(/[?#]/)[0].startsWith(v));
+        const ancha = esVistaAncha(e.urlAfterRedirects);
         if (ancha && !enVistaAncha) this.plegada.set(true);
         if (!ancha && enVistaAncha) this.plegada.set(leerPlegada());
         enVistaAncha = ancha;

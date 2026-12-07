@@ -58,7 +58,8 @@ type Panel = 'ajustar' | 'descartar' | 'detalle' | null;
           </div>
         </div>
       </td>
-      <td class="whitespace-nowrap tabular-nums">{{ p.certificado || p.documento_erp || '—' }}</td>
+      <!-- Corta entre palabras («Cobranza N°» / número), nunca dentro del número -->
+      <td class="tabular-nums">@for (w of comprobante(); track $index) {<span class="whitespace-nowrap">{{ w }}</span>{{ $last ? '' : ' ' }}}</td>
       <td class="text-right whitespace-nowrap tabular-nums">
         @if (p.importe_ajustado !== null) {
           <span class="underline decoration-muted decoration-dotted underline-offset-2"
@@ -85,7 +86,7 @@ type Panel = 'ajustar' | 'descartar' | 'detalle' | null;
           }
         </div>
       </td>
-      <td class="text-right whitespace-nowrap">
+      <td class="sticky right-0 bg-white text-right whitespace-nowrap shadow-[-10px_0_10px_-10px_rgba(15,23,42,0.18)]" [class.z-20]="menu()">
         <!-- Una acción principal a la vista; descartar / volver a incluir y el detalle, en el menú ⋮ -->
         <div #zonaMenu class="relative inline-flex items-center justify-end gap-1.5">
           @if (editar()) {
@@ -260,6 +261,8 @@ export class FilaPartida {
   protected readonly rechazo = signal<string | null>(null);
 
   protected readonly diferencia = computed(() => diferenciaFila(this.partida()));
+  /** El comprobante por palabras: corta entre «Cobranza N°» y el número, nunca en sus guiones. */
+  protected readonly comprobante = computed(() => (this.partida().certificado || this.partida().documento_erp || '—').split(/\s+/));
   /** La razón social, o la CUIT si el agente no trae nombre. */
   protected readonly nombre = computed(() => {
     const p = this.partida();
